@@ -1,0 +1,25 @@
+/*
+ * O431 application overlay for the SkyStar STM32F407VET6 board.
+ *
+ * Minimal software I2C bus for the AP3216C ambient light / prox / IR sensor:
+ *   SCL = PD10, SDA = PE13, address = 0x1E
+ *
+ * (On the full "skystar_stm32f407" board these nodes already exist.)
+ */
+
+/ {
+    i2cgpio: i2c-gpio {
+        compatible = "gpio-i2c";
+        status = "okay";
+        scl-gpios = <&gpiod 10 (GPIO_OPEN_DRAIN | GPIO_PULL_UP)>;
+        sda-gpios = <&gpioe 13 (GPIO_OPEN_DRAIN | GPIO_PULL_UP)>;
+        #address-cells = <1>;
+        #size-cells = <0>;
+        clock-frequency = <100000>;
+
+        ap3216c: sensor@1e {
+            compatible = "liteon,ap3216c";
+            reg = <0x1e>;
+        };
+    };
+};

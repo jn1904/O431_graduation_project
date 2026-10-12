@@ -1,0 +1,68 @@
+@import './base.css';
+
+#app {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 2rem 1rem;
+}
+
+button {
+  cursor: pointer;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 0.5rem 0.95rem;
+  font-size: 0.9rem;
+  color: #fff;
+  background: hsla(160, 100%, 32%, 1);
+  transition:
+    background 0.2s,
+    border-color 0.2s;
+}
+
+button:hover:not(:disabled) {
+  background: hsla(160, 100%, 26%, 1);
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+button.ghost {
+  background: transparent;
+  color: var(--color-text);
+  border-color: var(--color-border);
+}
+
+button.ghost:hover:not(:disabled) {
+  background: var(--color-background-mute);
+}
+
+button.danger {
+  background: #c0392b;
+}
+
+button.danger:hover:not(:disabled) {
+  background: #a13123;
+}
+
+button.tab {
+  background: transparent;
+  color: var(--color-text);
+  border-color: var(--color-border);
+}
+
+button.tab.active {
+  background: hsla(160, 100%, 32%, 1);
+  color: #fff;
+  border-color: transparent;
+}
+
+input {
+  padding: 0.5rem 0.7rem;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  font-size: 0.9rem;
+  background: var(--color-background);
+  color: var(--color-text);
+}
