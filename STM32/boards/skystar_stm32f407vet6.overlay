@@ -1,25 +1,111 @@
 /*
- * O431 application overlay for the SkyStar STM32F407VET6 board.
+ * O431 application overlay for the SkyStar STM32F407VET6 core board.
  *
- * Minimal software I2C bus for the AP3216C ambient light / prox / IR sensor:
- *   SCL = PD10, SDA = PE13, address = 0x1E
+ * 2.0 寸屏幕扩展板（ST7789V2 240x320 + FT6336），POGO 直连核心板，
+ * 引脚见 doc/STM32F407引脚分配.md §2.4：
  *
- * (On the full "skystar_stm32f407" board these nodes already exist.)
+ *   SPI1_SCK  = PA5
+ *   SPI1_MOSI = PB5    （屏为单向写入，没有 MISO）
+ *   LCD_CS    = PE14
+ *   LCD_DC    = PD14
+ *   LCD_RST   = PE1
+ *   背光 PWM  = PB8    （TIM10_CH1）
+ *
+ * 另外保留 AP3216C 环境光/接近/红外传感器的软件 I2C：
+ *   SCL = PD10, SDA = PE13, 地址 = 0x1E
  */
 
-/ {
-    i2cgpio: i2c-gpio {
-        compatible = "gpio-i2c";
-        status = "okay";
-        scl-gpios = <&gpiod 10 (GPIO_OPEN_DRAIN | GPIO_PULL_UP)>;
-        sda-gpios = <&gpioe 13 (GPIO_OPEN_DRAIN | GPIO_PULL_UP)>;
-        #address-cells = <1>;
-        #size-cells = <0>;
-        clock-frequency = <100000>;
+#include <zephyr/dt-bindings/display/panel.h>
+#include <zephyr/dt-bindings/mipi_dbi/mipi_dbi.h>
+#include <zephyr/dt-bindings/pwm/pwm.h>
 
-        ap3216c: sensor@1e {
-            compatible = "liteon,ap3216c";
-            reg = <0x1e>;
-        };
-    };
+/ {
+	chosen {
+		/* LVGL 通过 zephyr,display 找到要渲染的显示设备 */
+		zephyr,display = &st7789v;
+	};
+
+	/*
+	 * 屏幕背光。应用侧直接用
+	 *   PWM_DT_SPEC_GET(DT_NODELABEL(lcd_backlight))
+	 * 取到 pwm spec，不需要额外的驱动。
+	 * 100000 ns 周期 = 10 kHz，高于人眼可见的闪烁范围。
+	 */
+	lcd_backlight: lcd-backlight {
+		pwms = <&pwm10 1 PWM_NSEC(100000) PWM_POLARITY_NORMAL>;
+	};
+
+	/* ST7789V 面板：4 线 SPI（MIPI DBI Type C） */
+	mipi_dbi: mipi-dbi {
+		compatible = "zephyr,mipi-dbi-spi";
+		spi-dev = <&spi1>;
+		dc-gpios = <&gpiod 14 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&gpioe 1 GPIO_ACTIVE_LOW>;
+		/* 只有 SCK/MOSI 两根线，读操作全部裁掉 */
+		write-only;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		st7789v: st7789v@0 {
+			compatible = "sitronix,st7789v";
+			reg = <0>;
+			mipi-max-frequency = <20000000>;
+			width = <240>;
+			height = <320>;
+			x-offset = <0>;
+			y-offset = <0>;
+			vcom = <0x19>;
+			gctrl = <0x35>;
+			vrhs = <0x12>;
+			vdvs = <0x20>;
+			mdac = <0x00>;
+			gamma = <0x01>;
+			pixel-format = <PANEL_PIXEL_FORMAT_RGB_565>;
+			lcm = <0x2c>;
+			porch-param = [0c 0c 00 33 33];
+			cmd2en-param = [5a 69 02 01];
+			pwctrl1-param = [a4 a1];
+			pvgam-param = [d0 04 0d 11 13 2b 3f 54 4c 18 0d 0b 1f 23];
+			nvgam-param = [d0 04 0c 11 13 2c 3f 44 51 2f 1f 1f 20 23];
+			ram-param = [00 f0];
+			rgb-param = [cd 08 14];
+			mipi-mode = "MIPI_DBI_MODE_SPI_4WIRE";
+		};
+	};
+
+	/* 软件 I2C：AP3216C 环境光/接近/红外传感器 */
+	i2cgpio: i2c-gpio {
+		compatible = "gpio-i2c";
+		status = "okay";
+		scl-gpios = <&gpiod 10 (GPIO_OPEN_DRAIN | GPIO_PULL_UP)>;
+		sda-gpios = <&gpioe 13 (GPIO_OPEN_DRAIN | GPIO_PULL_UP)>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		clock-frequency = <100000>;
+
+		ap3216c: sensor@1e {
+			compatible = "liteon,ap3216c";
+			reg = <0x1e>;
+		};
+	};
+};
+
+/* 屏专用 SPI1：只有 SCK / MOSI，CS 走 GPIO（PE14） */
+&spi1 {
+	pinctrl-0 = <&spi1_sck_pa5 &spi1_mosi_pb5>;
+	pinctrl-names = "default";
+	cs-gpios = <&gpioe 14 GPIO_ACTIVE_LOW>;
+	status = "okay";
+};
+
+/* 背光 PWM：PB8 = TIM10_CH1 */
+&timers10 {
+	st,prescaler = <0>;
+	status = "okay";
+
+	pwm10: pwm {
+		status = "okay";
+		pinctrl-0 = <&tim10_ch1_pb8>;
+		pinctrl-names = "default";
+	};
 };
