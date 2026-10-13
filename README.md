@@ -47,6 +47,7 @@ MLX90642 热阵列 --I2C1--> STM32F407VET6 --USART2--> ESP32-CAM --WiFi--> 泰�
 ├── O431_frontend/    Vue 3 + Vite 浏览器前端（任务管理 + 相机预览）
 ├── STM32/            Zephyr 应用：F407 主控固件
 ├── ESP32/            Zephyr 应用：ESP32 侧固件
+├── ESP32_IDF/        ESP-IDF 应用：ESP32-CAM 推流固件
 ├── doc/              硬件设计文档（引脚分配等）
 ├── .tools/           本地 Zephyr 工具链补丁
 ├── zephyr-env.sh     Zephyr / west 环境脚本
@@ -58,7 +59,6 @@ MLX90642 热阵列 --I2C1--> STM32F407VET6 --USART2--> ESP32-CAM --WiFi--> 泰�
 | 内容 | 原因 | 位置 |
 |---|---|---|
 | `O431_zephyr_skystar_stm32f407/` | Zephyr 板级 module，独立仓库维护 | [jn1904/O431_zephyr_skystar_stm32f407](https://github.com/jn1904/O431_zephyr_skystar_stm32f407) |
-| `ESP32_IDF/` | ESP-IDF 版 ESP32-CAM 推流工程，暂未纳入 | 暂未公开 |
 
 > `STM32/` 与 `ESP32/` 两个 Zephyr 应用依赖上述板级 module，构建前需先把它放进
 > west workspace。
@@ -245,7 +245,66 @@ west flash
 真实文件非空时自动失效，因此在正常可写 checkout 上无副作用。`zephyr-env.sh`
 负责打开这个开关。
 
-`espidf-env.sh` 用于激活 ESP-IDF v6.1 工具链，供暂未纳入本仓库的 `ESP32_IDF/` 工程使用。
+`espidf-env.sh` 用于激活 ESP-IDF v6.1 工具链，供下面的 `ESP32_IDF/` 工程使用。
+
+---
+
+## ESP32_IDF（ESP32-CAM 推流固件）
+
+Ai-Thinker ESP32-CAM（经典 ESP32 + OV2640）的 **ESP-IDF** 工程，负责相机取像并把
+JPEG 帧推给后端。这是 `doc/` 架构里「本地设备的唯一 WiFi 出口」那一环。
+
+> **为什么不用 Zephyr**：Zephyr 的摄像头驱动 `VIDEO_ESP32` 只支持 ESP32-S3 的
+> `LCD_CAM` 外设，经典 ESP32 没有该外设，上游也没有 `esp32-camera` 的移植。
+
+### 功能
+
+- **网页配网**：固件不硬编码任何 Wi-Fi。首次上电自动开热点 `O431-CAM-xxxx`，
+  手机连上后访问 `http://192.168.4.1` 填写 Wi-Fi 密码与后端地址，存入 NVS 后重启推流；
+  想改配置时**快速连续上电 3 次**即可重新进配网。
+- **上传**：WebSocket 长连接推 JPEG 帧（`ws://` 或 `wss://`）。抓帧与发送分为两个任务，
+  深度 1 队列丢旧留新，并带自适应码率，避免慢网络下堆积延迟。
+- **相机**：OV2640，QVGA 320×240，硬件 JPEG，`jpeg_quality = 12`。
+- **断线重连**：退避 1 / 2 / 4 / 8 / 16 秒循环。
+
+### 构建 / 烧录
+
+```bash
+source ./espidf-env.sh          # 激活 ESP-IDF v6.1
+
+cd ESP32_IDF
+idf.py set-target esp32
+idf.py build
+idf.py -p /dev/ttyUSB0 flash monitor
+```
+
+### 目录
+
+```
+ESP32_IDF/
+├── CMakeLists.txt
+├── sdkconfig.defaults        # 240MHz + PSRAM + TLS / 上行吞吐等配置
+├── partitions.csv
+├── dependencies.lock         # esp32-camera 2.1.7、esp_jpeg 1.3.1
+├── components/dns_server/    # captive portal 用的 DNS 重定向
+└── main/
+    ├── CMakeLists.txt
+    ├── idf_component.yml     # 声明 espressif/esp32-camera 依赖
+    ├── main.c                # 启动流程 / 相机 / 抓帧与发送任务
+    ├── config_store.{c,h}    # 配置的 NVS 持久化（Wi-Fi、后端地址、上电计数）
+    ├── prov.{c,h}            # SoftAP + DNS + HTTP 配网服务
+    ├── prov_page.html        # 配网页面（EMBED_FILES 嵌进固件）
+    └── ws_client.{c,h}       # 极简 WebSocket 客户端（ws / wss）
+```
+
+默认后端地址定义在 `main/config_store.h` 的 `O431_DEFAULT_WS_URI`，配网时可在网页里覆盖。
+
+> **随 `.gitignore` 排除**：`build/`、`managed_components/`（按 `idf_component.yml`
+> 自动下载）、`sdkconfig`（由 `sdkconfig.defaults` 生成）、`eim_config.toml`
+> （ESP-IDF 安装器生成，含本机绝对路径）。
+
+> **安全提示**：默认上传 token 与后端 `O431_CAM_TOKEN` 的出厂默认值一致，仅供联调；
+> 实际部署请在两端同时改成自定义值。
 
 ---
 
@@ -257,7 +316,7 @@ west flash
 | `O431_frontend` | 可用：任务管理、相机实时预览与录制控制 |
 | `STM32` 固件 | 脚手架：AP3216C 驱动完成，热阵列 / 屏显驱动与应用逻辑待补 |
 | `ESP32` 固件 | 脚手架：仅 `printk` 冒烟 |
-| `ESP32_IDF` 推流工程 | 可运行，暂未纳入本仓库 |
+| `ESP32_IDF` 推流固件 | 可用：网页配网、WebSocket 推流、自适应码率与断线重连 |
 
 ---
 

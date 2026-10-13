@@ -1,0 +1,48 @@
+# AI-Thinker ESP32-CAM: 240 MHz + PSRAM(quad) is required for a smooth stream.
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_QUAD=y
+CONFIG_SPIRAM_SPEED_40M=y
+CONFIG_SPIRAM_USE_MALLOC=y
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=16384
+
+# A bit more head-room for the HTTP server.
+CONFIG_ESP32_WIFI_STATIC_RX_BUFFER_NUM=16
+CONFIG_ESP32_WIFI_DYNAMIC_RX_BUFFER_NUM=32
+CONFIG_LWIP_MAX_SOCKETS=10
+CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384
+
+# 4MB flash -> 2MB app 分区（TLS + esp32-camera 体积较大）
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+
+# AI-Thinker ESP32-CAM 是 4MB flash
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+
+# 高 RTT（手机热点 + Cloudflare）下，默认 5760B 窗口会把吞吐卡到几 fps
+# TCP 发送/接收缓冲放大到 64KB，允许更多数据在途
+CONFIG_LWIP_TCP_SND_BUF_DEFAULT=65535
+
+CONFIG_LWIP_TCP_WND_DEFAULT=65535
+
+CONFIG_LWIP_TCP_RECVMBOX_SIZE=16
+
+# ---------------------------------------------------------------------------
+# 上行吞吐优化（2026-10 帧率/带宽排查）
+# ---------------------------------------------------------------------------
+
+# mbedTLS 默认 OUT_CONTENT_LEN=4096：一帧 JPEG 会被拆成多个 TLS record，
+# 每个 record 单独加密+write。帧越大这个开销越明显。
+# 提到 16384 后 20KB 的帧从 ~5 个 record 降到 ~2 个（每个 TLS 连接多占 12KB RAM）。
+CONFIG_MBEDTLS_ASYMMETRIC_CONTENT_LEN=y
+CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN=16384
+CONFIG_MBEDTLS_SSL_OUT_CONTENT_LEN=16384
+
+# mbedTLS 默认用 -Os 编译，改成 -O2 提升 AES/SHA 吞吐（硬件加速已默认开启）。
+CONFIG_MBEDTLS_COMPILER_OPTIMIZATION_PERF=y
+
+# 30fps 的帧间隔是 33.3ms，默认 100Hz(10ms) tick 抖动太大；
+# 提到 1000Hz 让 vTaskDelay / 自适应限速更精确。
+CONFIG_FREERTOS_HZ=1000

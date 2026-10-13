@@ -13,9 +13,6 @@
 # Zephyr 板级 module —— 独立仓库：jn1904/O431_zephyr_skystar_stm32f407
 /O431_zephyr_skystar_stm32f407/
 
-# ESP-IDF 工程（ESP32-CAM 推流）—— 暂时不上传
-/ESP32_IDF/
-
 
 # -----------------------------------------------------------------------------
 # 2. 构建产物 / 中间产物
@@ -26,6 +23,16 @@ Build/
 cmake-build-*/
 twister-out*/
 .west/
+
+# ESP-IDF（ESP32_IDF/）
+# managed_components/ 由组件管理器按 main/idf_component.yml 下载，可重新拉取
+managed_components/
+# sdkconfig 是 menuconfig/build 的生成物（头部即注明 DO NOT EDIT），
+# 可编辑的来源是 sdkconfig.defaults
+sdkconfig
+sdkconfig.old
+# ESP-IDF 安装器（EIM）生成的配置，内含本机绝对路径
+eim_config.toml
 
 CMakeCache.txt
 CMakeFiles/
