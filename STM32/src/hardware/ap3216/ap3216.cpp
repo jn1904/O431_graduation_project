@@ -1,5 +1,6 @@
 #include <ap3216.h>
 
+#include <zephyr/devicetree.h>
 #include <zephyr/drivers/i2c.h>
 #include <zephyr/kernel.h>
 
@@ -87,6 +88,13 @@ int Driver::read(Sample *sample)
         sample->ps = static_cast<uint16_t>(((buf[5] & 0x3F) << 4) | (buf[4] & 0x0F));
     }
     return ret;
+}
+
+Driver &defaultSensor()
+{
+    static Driver sensor(DEVICE_DT_GET(DT_BUS(DT_NODELABEL(ap3216c))));
+
+    return sensor;
 }
 
 } /* namespace o431::ap3216 */

@@ -21,18 +21,24 @@
 
 / {
 	chosen {
-		/* LVGL 通过 zephyr,display 找到要渲染的显示设备 */
+		/* LVGL 集成通过 zephyr,display 找到要渲染的显示设备。
+		 * 触摸不走 Zephyr 的 input 子系统，由本工程的
+		 * src/hardware/ft6336 驱动直接读寄存器并建 LVGL indev，
+		 * 所以不需要 zephyr,touch。 */
 		zephyr,display = &st7789v;
 	};
 
 	/*
-	 * 屏幕背光。应用侧直接用
-	 *   PWM_DT_SPEC_GET(DT_NODELABEL(lcd_backlight))
-	 * 取到 pwm spec，不需要额外的驱动。
-	 * 100000 ns 周期 = 10 kHz，高于人眼可见的闪烁范围。
+	 * 屏幕背光。用 pwm-leds 描述，应用侧通过 LED API 调亮度：
+	 *   LED_DT_SPEC_GET(DT_NODELABEL(backlight)) + led_set_brightness_dt()
+	 * 周期 100000 ns = 10 kHz，高于人眼可感知的闪烁范围。
 	 */
 	lcd_backlight: lcd-backlight {
-		pwms = <&pwm10 1 PWM_NSEC(100000) PWM_POLARITY_NORMAL>;
+		compatible = "pwm-leds";
+
+		backlight: backlight {
+			pwms = <&pwm10 1 PWM_NSEC(100000) PWM_POLARITY_NORMAL>;
+		};
 	};
 
 	/* ST7789V 面板：4 线 SPI（MIPI DBI Type C） */
@@ -60,7 +66,15 @@
 			vdvs = <0x20>;
 			mdac = <0x00>;
 			gamma = <0x01>;
-			pixel-format = <PANEL_PIXEL_FORMAT_RGB_565>;
+			/*
+			 * RGB_565X = 「字节交换的 16 位 RGB565」。
+			 * 8 位 SPI 上 ST7789V 要求每个像素高字节在前，而普通
+			 * RGB565 在内存里是小端序（低字节在前），直接用会出现
+			 * 颜色不对 + 字体抗锯齿边缘变成彩色的毛边。声明成 565X
+			 * 之后 LVGL 会直接按 RGB565_SWAPPED 渲染，一次到位。
+			 * （COLMOD 寄存器两者相同，见 st7789v_get_colmod。）
+			 */
+			pixel-format = <PANEL_PIXEL_FORMAT_RGB_565X>;
 			lcm = <0x2c>;
 			porch-param = [0c 0c 00 33 33];
 			cmd2en-param = [5a 69 02 01];
@@ -87,6 +101,25 @@
 			compatible = "liteon,ap3216c";
 			reg = <0x1e>;
 		};
+
+		/*
+		 * 触摸控制器 FT6336（与 AP3216C 共用这条软件 I2C，地址 0x38），
+		 * 驱动在本工程的 src/hardware/ft6336（直接读写寄存器 + 建 LVGL
+		 * indev），这里只描述总线、地址和中断脚。
+		 *
+		 * 中断脚 TP_INT = PE2。复位脚在扩展板上与 LCD_RST(PE1) 共用，
+		 * 由上面 mipi-dbi 的 reset-gpios 负责，这里不重复声明，免得两个
+		 * 驱动抢同一个 GPIO。
+		 *
+		 * 坐标轴映射（原来写在这里的 swapped-x-y 等）已经搬进
+		 * ft6336.h 的 Mapping 结构：本屏控制器原生就是竖屏，三个开关默认
+		 * 全关；换屏或换贴装方向时在那里改，比 devicetree 好理解。
+		 */
+		ft6336: touch@38 {
+			compatible = "focaltech,ft6336";
+			reg = <0x38>;
+			int-gpios = <&gpioe 2 GPIO_ACTIVE_LOW>;
+		};
 	};
 };
 
@@ -96,6 +129,33 @@
 	pinctrl-names = "default";
 	cs-gpios = <&gpioe 14 GPIO_ACTIVE_LOW>;
 	status = "okay";
+};
+
+/*
+ * AHT20 温湿度传感器：硬件 I2C1（PB6 = SCL，PB7 = SDA）。
+ *
+ * 引脚文档里 I2C1 是留给 MLX90642 热阵列的（地址 0x33），AHT20 在 0x38，
+ * 两者地址不冲突，可以挂同一条总线。AHT20 模块（GY-AHT20 之类）一般自带
+ * 4.7k 上拉；如果用的是裸芯片，记得外接上拉到 3.3V。
+ *
+ * 驱动在本工程的 src/hardware/aht20（自己实现协议），
+ * devicetree 这边只需要总线 + 地址。
+ */
+&i2c1 {
+	pinctrl-0 = <&i2c1_scl_pb6 &i2c1_sda_pb7>;
+	pinctrl-names = "default";
+	/*
+	 * 引脚文档 §2.3 给这条总线定的速率是 400kHz（MLX90642 要 4Hz 出帧，
+	 * 100kHz 带宽不够），AHT20 也支持 400kHz。如果实际用杜邦线接 AHT20
+	 * 跑不稳，先降到 100000 排查。
+	 */
+	clock-frequency = <400000>;
+	status = "okay";
+
+	aht20: aht20@38 {
+		compatible = "aosong,aht20";
+		reg = <0x38>;
+	};
 };
 
 /* 背光 PWM：PB8 = TIM10_CH1 */

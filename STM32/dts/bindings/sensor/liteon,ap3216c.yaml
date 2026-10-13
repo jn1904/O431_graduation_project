@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  LiteOn AP3216C ambient light / proximity / infrared sensor.
+
+  The chip has no device ID register and is driven by the app-local
+  minimal driver in src/hardware/ap3216, not by a Zephyr sensor driver.
+  This binding exists so the devicetree node is validated (bus, reg) and
+  so macros such as DT_BUS() / DT_REG_ADDR() work.
+
+  Example:
+
+    i2c-gpio {
+        ap3216c: sensor@1e {
+            compatible = "liteon,ap3216c";
+            reg = <0x1e>;
+        };
+    };
+
+compatible: "liteon,ap3216c"
+
+include: [i2c-device.yaml]

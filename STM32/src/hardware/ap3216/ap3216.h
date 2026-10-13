@@ -92,6 +92,9 @@ private:
     uint8_t addr_;
 };
 
+/* 用 devicetree 上的节点（DT_NODELABEL(ap3216c)）建一个实例 */
+Driver &defaultSensor();
+
 } /* namespace o431::ap3216 */
 
 #endif /* O431_AP3216_H_ */

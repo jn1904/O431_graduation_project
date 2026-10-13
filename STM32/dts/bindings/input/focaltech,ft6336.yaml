@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  FocalTech FT6336 self-capacitive touch controller (FT6x36 family).
+
+  This node is driven by the app-local driver in src/hardware/ft6336, which
+  talks to the registers over I2C directly (it does not use Zephyr's
+  focaltech,ft5336 input driver). The binding therefore only describes the
+  bus, the address and the interrupt pin.
+
+  Coordinate mapping (axis swap / mirror) is configured in C++ via
+  o431::ft6336::Mapping, not here.
+
+compatible: "focaltech,ft6336"
+
+include: [i2c-device.yaml]
+
+properties:
+  int-gpios:
+    type: phandle-array
+    description: |
+      Interrupt GPIO (TP_INT), active low: the controller pulls it down when
+      a touch sample is ready. The driver currently polls over I2C, so this
+      pin is optional and reserved for an interrupt-driven variant.

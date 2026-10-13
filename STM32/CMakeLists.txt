@@ -8,4 +8,7 @@ project(o431_stm32)
 target_sources(app PRIVATE src/main.cpp)
 
 # Hardware drivers.
+add_subdirectory(src/hardware/aht20)
 add_subdirectory(src/hardware/ap3216)
+add_subdirectory(src/hardware/ft6336)
+add_subdirectory(src/hardware/st7789v2)

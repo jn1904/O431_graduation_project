@@ -45,9 +45,8 @@ MLX90642 热阵列 --I2C1--> STM32F407VET6 --USART2--> ESP32-CAM --WiFi--> 泰�
 .
 ├── O431_backend/     Drogon + SQLite 边缘服务器后端
 ├── O431_frontend/    Vue 3 + Vite 浏览器前端（任务管理 + 相机预览）
-├── STM32/            Zephyr 应用：F407 主控固件
-├── ESP32/            Zephyr 应用：ESP32 侧固件
-├── ESP32_IDF/        ESP-IDF 应用：ESP32-CAM 推流固件
+├── STM32/            Zephyr 应用：F407 主控固件（LVGL UI + 传感器驱动）
+├── ESP32/            ESP-IDF 应用：ESP32-CAM 推流固件
 ├── doc/              硬件设计文档（引脚分配等）
 ├── .tools/           本地 Zephyr 工具链补丁
 ├── zephyr-env.sh     Zephyr / west 环境脚本
@@ -211,13 +210,14 @@ npm run preview
 
 ---
 
-## STM32 / ESP32（Zephyr 应用）
+## STM32（Zephyr 应用）
 
-两个 C++17 Zephyr 应用工程。
+C++17 Zephyr 应用：F407 主控固件，含 LVGL v9 界面与多路传感器驱动。
 
-> **当前为脚手架阶段。** `STM32/src/hardware/ap3216/` 已实现环境光/接近传感器驱动；
-> `mlx90640/`（热阵列）与 `st7789v2/`（屏显）目前是**空文件占位**，两个 `main.cpp`
-> 也仍是桩代码，尚未接上 `doc/` 中描述的完整链路。
+> **进度**：`ap3216`（环境光/接近）、`aht20`（温湿度）、`ft6336`（触摸）、
+> `st7789v2`（屏显）四个驱动均已实现，`main.cpp`（552 行）驱动 LVGL 界面与
+> 触摸交互。`mlx90640/`（热阵列）**目前仍是空文件占位**，尚未接上 `doc/` 中
+> 描述的完整链路。
 
 ### 构建
 
@@ -245,11 +245,11 @@ west flash
 真实文件非空时自动失效，因此在正常可写 checkout 上无副作用。`zephyr-env.sh`
 负责打开这个开关。
 
-`espidf-env.sh` 用于激活 ESP-IDF v6.1 工具链，供下面的 `ESP32_IDF/` 工程使用。
+`espidf-env.sh` 用于激活 ESP-IDF v6.1 工具链，供下面的 `ESP32/` 工程使用。
 
 ---
 
-## ESP32_IDF（ESP32-CAM 推流固件）
+## ESP32（ESP32-CAM 推流固件）
 
 Ai-Thinker ESP32-CAM（经典 ESP32 + OV2640）的 **ESP-IDF** 工程，负责相机取像并把
 JPEG 帧推给后端。这是 `doc/` 架构里「本地设备的唯一 WiFi 出口」那一环。
@@ -272,7 +272,7 @@ JPEG 帧推给后端。这是 `doc/` 架构里「本地设备的唯一 WiFi 出�
 ```bash
 source ./espidf-env.sh          # 激活 ESP-IDF v6.1
 
-cd ESP32_IDF
+cd ESP32
 idf.py set-target esp32
 idf.py build
 idf.py -p /dev/ttyUSB0 flash monitor
@@ -281,7 +281,7 @@ idf.py -p /dev/ttyUSB0 flash monitor
 ### 目录
 
 ```
-ESP32_IDF/
+ESP32/
 ├── CMakeLists.txt
 ├── sdkconfig.defaults        # 240MHz + PSRAM + TLS / 上行吞吐等配置
 ├── partitions.csv
@@ -314,9 +314,8 @@ ESP32_IDF/
 |---|---|
 | `O431_backend` | 可用：任务 CRUD、帧汇聚（HTTP + WebSocket）、录像落盘与转码 |
 | `O431_frontend` | 可用：任务管理、相机实时预览与录制控制 |
-| `STM32` 固件 | 脚手架：AP3216C 驱动完成，热阵列 / 屏显驱动与应用逻辑待补 |
-| `ESP32` 固件 | 脚手架：仅 `printk` 冒烟 |
-| `ESP32_IDF` 推流固件 | 可用：网页配网、WebSocket 推流、自适应码率与断线重连 |
+| `STM32` 固件 | 进行中：LVGL UI + AP3216C / AHT20 / FT6336 / ST7789V2 驱动已实现；MLX90640 热阵列待补 |
+| `ESP32` 推流固件 | 可用：网页配网、WebSocket 推流、自适应码率与断线重连 |
 
 ---
 
