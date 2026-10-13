@@ -19,7 +19,7 @@ Ai-Thinker ESP32-CAM（经典 ESP32 + OV2640）通过 Wi-Fi 推流，浏览器�
 ## 目录
 
 ```
-ESP32_IDF/
+ESP32/
 ├── CMakeLists.txt
 ├── sdkconfig.defaults        # 240MHz + PSRAM + TLS/上行吞吐等配置
 ├── components/
@@ -57,7 +57,7 @@ ESP32_IDF/
    离线环境可手动 `git clone https://github.com/espressif/esp32-camera components/esp32-camera`。
 
 ```bash
-cd /path/to/ESP32_IDF
+cd /path/to/ESP32
 idf.py set-target esp32
 ```
 

@@ -24,7 +24,7 @@ cmake-build-*/
 twister-out*/
 .west/
 
-# ESP-IDF（ESP32_IDF/）
+# ESP-IDF（ESP32/）
 # managed_components/ 由组件管理器按 main/idf_component.yml 下载，可重新拉取
 managed_components/
 # sdkconfig 是 menuconfig/build 的生成物（头部即注明 DO NOT EDIT），
