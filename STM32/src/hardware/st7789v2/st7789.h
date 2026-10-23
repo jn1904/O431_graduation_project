@@ -42,7 +42,7 @@ constexpr uint16_t kWidth = 240;
 constexpr uint16_t kHeight = 320;
 
 /* 默认背光亮度（0~100） */
-constexpr uint8_t kDefaultBrightness = 80;
+constexpr uint8_t kDefaultBrightness = 95; /* 实测这块屏 80% 偏暗，调到 95% */
 
 /* 本驱动会用到（或调试时会用）的 ST7789 命令 */
 enum Command : uint8_t {

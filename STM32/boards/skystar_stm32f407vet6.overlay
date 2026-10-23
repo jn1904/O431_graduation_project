@@ -16,10 +16,20 @@
  */
 
 #include <zephyr/dt-bindings/display/panel.h>
+#include <zephyr/dt-bindings/gpio/gpio.h>
 #include <zephyr/dt-bindings/mipi_dbi/mipi_dbi.h>
 #include <zephyr/dt-bindings/pwm/pwm.h>
 
 / {
+	/*
+	 * 板载用户按键 KEY1 = PA0（低电平按下，内部上拉）。
+	 * 这里只声明引脚，按键处理在 src/main.cpp 里轮询：
+	 * 单击 = 切换屏幕配色（浅色/深色），和屏右上角的按钮等价。
+	 */
+	zephyr,user {
+		key1-gpios = <&gpioa 0 (GPIO_PULL_UP | GPIO_ACTIVE_LOW)>;
+	};
+
 	chosen {
 		/* LVGL 集成通过 zephyr,display 找到要渲染的显示设备。
 		 * 触摸不走 Zephyr 的 input 子系统，由本工程的
@@ -32,12 +42,18 @@
 	 * 屏幕背光。用 pwm-leds 描述，应用侧通过 LED API 调亮度：
 	 *   LED_DT_SPEC_GET(DT_NODELABEL(backlight)) + led_set_brightness_dt()
 	 * 周期 100000 ns = 10 kHz，高于人眼可感知的闪烁范围。
+	 *
+	 * 极性：这块屏的背光电路是**低电平点亮**（背光使能经过倒相/PMOS），
+	 * 所以用 PWM_POLARITY_INVERTED —— 亮度 N% 对应引脚「低电平占 N%」，
+	 * 即 95% 亮度 = 95% 时间点亮。
+	 * 如果换成高电平点亮的背光电路，要改回 PWM_POLARITY_NORMAL，
+	 * 否则亮度会反过来（0 最亮、100 最暗）。
 	 */
 	lcd_backlight: lcd-backlight {
 		compatible = "pwm-leds";
 
 		backlight: backlight {
-			pwms = <&pwm10 1 PWM_NSEC(100000) PWM_POLARITY_NORMAL>;
+			pwms = <&pwm10 1 PWM_NSEC(100000) PWM_POLARITY_INVERTED>;
 		};
 	};
 
@@ -56,15 +72,29 @@
 			compatible = "sitronix,st7789v";
 			reg = <0>;
 			mipi-max-frequency = <20000000>;
-			width = <240>;
-			height = <320>;
+			/*
+			 * 横屏使用：这块 2.0" 屏原生是 240x320 竖屏，装机时转了 90°。
+			 * 靠 MADCTL 的 MV(0x20)|MX(0x40) 做行列交换，控制器寻址空间就变成
+			 * 320 列 x 240 行，所以这里 width/height 也要跟着反过来写。
+			 * 如果实际画面上下颠倒或左右镜像，把 mdac 换成下面之一：
+			 *   0xA0 = MV|MY      0xE0 = MV|MX|MY
+			 * （0xC0 = MX|MY 是竖屏 180°，不是横屏，别用）
+			 */
+			width = <320>;
+			height = <240>;
 			x-offset = <0>;
 			y-offset = <0>;
 			vcom = <0x19>;
 			gctrl = <0x35>;
 			vrhs = <0x12>;
 			vdvs = <0x20>;
-			mdac = <0x00>;
+			/*
+			 * 横屏，画面顺时针旋转 180°：MV|MY = 0xA0。
+			 * 四个旋转角度的组合是 0x00(0°) / 0x60(90°) / 0xC0(180°竖屏) /
+			 * 0xA0(270°)，0x60 与 0xA0 是同一横屏下的两个 180° 方向。
+			 * 注意 0xE0(MV|MX|MY) 是**镜像**不是旋转，别用。
+			 */
+			mdac = <0xA0>;
 			gamma = <0x01>;
 			/*
 			 * RGB_565X = 「字节交换的 16 位 RGB565」。
@@ -123,11 +153,28 @@
 	};
 };
 
-/* 屏专用 SPI1：只有 SCK / MOSI，CS 走 GPIO（PE14） */
+/*
+ * 屏专用 SPI1：只有 SCK / MOSI，CS 走 GPIO（PE14）。
+ *
+ * DMA：STM32F407 的 SPI1 请求在 DMA1 上映射为
+ *   SPI1_TX → Stream 3 / Channel 3
+ *   SPI1_RX → Stream 2 / Channel 3      （RM0090 表 42）
+ * cells 顺序是 <控制器 流 请求通道 通道配置 FIFO>；Zephyr 的 stm32 SPI 驱动
+ * 只有在 tx 和 rx 两个通道都存在时才会走 DMA（spi_stm32.c: use_dma 要求两者
+ * 都不为 NULL），所以即使本屏只写不读，也把 rx 一起声明上。
+ * 8 位传输是 STM32_DMA_PERIPH_TX/RX 组合的默认宽度，无需额外指定。
+ */
 &spi1 {
 	pinctrl-0 = <&spi1_sck_pa5 &spi1_mosi_pb5>;
 	pinctrl-names = "default";
 	cs-gpios = <&gpioe 14 GPIO_ACTIVE_LOW>;
+	/*
+	 * 注意：这里**不要**加 dmas / dma-names。
+	 * 实测在 F407 上开 SPI DMA 后 st7789v 的初始化命令发不出去：SPI 驱动的
+	 * wait_dma_rx_tx_done() 等 1s 超时后返回 -EAGAIN，屏直接不亮。
+	 * 想再试 DMA 的话记得配合示波器/逻辑分析仪验证 SP1 请求映射与 IRQ，
+	 * 别在没验证的情况下开。
+	 */
 	status = "okay";
 };
 
@@ -155,6 +202,22 @@
 	aht20: aht20@38 {
 		compatible = "aosong,aht20";
 		reg = <0x38>;
+	};
+
+	/*
+	 * MLX90642 热阵列（32x24 像素）。
+	 *
+	 * 从机地址：数据手册 Table 19 说明 7 位地址存在 EEPROM 0x11FE 里，
+	 * 出厂默认 0x66；只有把它写成 0x00 时器件才改响应 0x33。引脚文档里
+	 * 写的 0x33 是上一代 MLX90640 的固定地址。驱动会先试 0x66 再试 0x33，
+	 * 所以这里用默认值即可。
+	 *
+	 * 与 AHT20（0x38）同挂 I2C1：数据手册 §4.4 表 25 要求 400kHz 以上才能
+	 * 在 8Hz 下满帧读取（100kHz 只够 4Hz），总线速率已按此设置。
+	 */
+	mlx90642: mlx90642@66 {
+		compatible = "melexis,mlx90642";
+		reg = <0x66>;
 	};
 };
 

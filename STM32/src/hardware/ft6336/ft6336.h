@@ -71,11 +71,16 @@ struct Point {
  * 也就是三个开关都作用在「屏幕坐标系」上，所见即所得。
  */
 struct Mapping {
-	bool swap_xy = false;
-	bool invert_x = false;
-	bool invert_y = false;
-	uint16_t width = 240;
-	uint16_t height = 320;
+	/*
+	 * 默认值对应「横屏 320x240」：屏转 90° 后触摸的原始 X/Y 需要互换，
+	 * 屏幕坐标系是 320 宽 x 240 高。
+	 * 如果触摸点和手指位置左右/上下差一段，按现象打开 invert_x / invert_y。
+	 */
+	bool swap_xy = true;
+	bool invert_x = true;  /* 画面 mdac=0xA0（相对 0x60 转 180°），两轴都要翻 */
+	bool invert_y = true;
+	uint16_t width = 320;
+	uint16_t height = 240;
 };
 
 /*

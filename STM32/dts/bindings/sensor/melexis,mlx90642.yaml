@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Melexis MLX90642 32x24 infrared thermopile array (768 pixels), TO39.
+
+  Driven by the app-local driver in src/hardware/mlx90642, which speaks the
+  MLX90642 register protocol directly (16-bit memory addresses, block reads)
+  and does not use Zephyr's sensor subsystem.
+
+  I2C slave address: 7-bit programmable, factory default 0x66 (datasheet
+  Table 19 / EEPROM 0x11FE). If that EEPROM byte is programmed to 0x00 the
+  device answers at 0x33 instead; the driver probes both.
+
+compatible: "melexis,mlx90642"
+
+include: [i2c-device.yaml]
