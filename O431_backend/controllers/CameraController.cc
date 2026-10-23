@@ -8,6 +8,7 @@
 
 #include "CameraService.h"
 #include "RecordingRepository.h"
+#include "TelemetryFrame.h"
 
 using namespace drogon;
 
@@ -88,11 +89,24 @@ void CameraController::uploadFrame(const HttpRequestPtr &req,
         return;
     }
 
-    service->onFrame(body.data(), body.size());
+    /*
+     * 这个 HTTP 路径同样接受统一帧格式或裸 JPEG（parseFrame 自动识别）。
+     * 注意：每帧一次 HTTP 请求响应会被 RTT 拖死，正式链路请用
+     * /api/camera/upload 那条 WebSocket；这里留给调试和兼容旧客户端。
+     */
+    auto parsed = parseFrame(body);
+    if (!parsed || parsed->type != FrameType::VideoJpeg) {
+        sendError(std::move(callback), k400BadRequest, "bad frame format");
+        return;
+    }
+
+    service->onFrame(parsed->payload.data(), parsed->payload.size(),
+                     parsed->session, parsed->timestampMs);
 
     Json::Value ok;
     ok["ok"] = true;
-    ok["size"] = static_cast<Json::Int64>(body.size());
+    ok["size"] = static_cast<Json::Int64>(parsed->payload.size());
+    ok["timestampMs"] = static_cast<Json::UInt>(parsed->timestampMs);
     callback(HttpResponse::newHttpJsonResponse(ok));
 }
 

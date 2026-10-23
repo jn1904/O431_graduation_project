@@ -97,7 +97,8 @@ CameraService::CameraService(std::shared_ptr<RecordingRepository> repo,
 {
 }
 
-void CameraService::onFrame(const char *data, std::size_t len)
+void CameraService::onFrame(const char *data, std::size_t len,
+                            uint16_t session, uint32_t tsMs)
 {
     if (data == nullptr || len == 0) {
         return;
@@ -109,6 +110,13 @@ void CameraService::onFrame(const char *data, std::size_t len)
     latest_.assign(data, data + len);
     hasFrame_ = true;
     lastFrameWallMs_ = wallMillis();
+
+    /* 设备端时间戳：tsMs == 0 表示这一帧没有（旧固件发裸 JPEG） */
+    if (tsMs != 0) {
+        devSession_ = session;
+        devTsMs_ = tsMs;
+        hasDevTs_ = true;
+    }
 
     if (fpsWindowStart_.time_since_epoch().count() == 0) {
         fpsWindowStart_ = now;
@@ -153,6 +161,12 @@ Json::Value CameraService::status() const
         json["lastFrameAt"] = static_cast<Json::Int64>(lastFrameWallMs_);
         json["lastFrameAgoMs"] = static_cast<Json::Int64>(nowMs - lastFrameWallMs_);
     }
+
+    /* 设备端时间戳（来自统一帧头），前端用它和热成像按时间配对做融合。
+       hasDeviceTs=false 说明设备还在发旧格式（裸 JPEG，没有时间戳）。 */
+    json["hasDeviceTs"] = hasDevTs_;
+    json["session"] = static_cast<Json::UInt>(devSession_);
+    json["timestampMs"] = static_cast<Json::UInt>(devTsMs_);
 
     if (recording_) {
         const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(

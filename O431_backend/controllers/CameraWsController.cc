@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "CameraService.h"
+#include "TelemetryFrame.h"
 
 using namespace drogon;
 
@@ -48,9 +49,23 @@ void CameraWsController::handleNewMessage(const WebSocketConnectionPtr &conn,
         return;
     }
 
+    /*
+     * 解析统一帧头。旧固件直接发裸 JPEG —— parseFrame() 会把那种情况包装成
+     * type=VideoJpeg、timestampMs=0 的帧，所以新旧固件都能收（方便先升后端）。
+     */
+    auto parsed = parseFrame(message);
+    if (!parsed || parsed->type != FrameType::VideoJpeg) {
+        LOG_WARN << "camera: 帧格式不合法或类型不对, " << message.size() << " 字节";
+        return;
+    }
+
     auto service = globalCameraService();
     if (service != nullptr) {
-        service->onFrame(message.data(), message.size());
+        /* 传的是 payload（纯 JPEG）：录像文件里写的就是它，不带帧头。
+           下面广播转发的是原始 message —— 新固件带帧头，前端因此能拿到
+           时间戳；旧固件的情况下 message 就是裸 JPEG，前端按老方式处理。 */
+        service->onFrame(parsed->payload.data(), parsed->payload.size(),
+                         parsed->session, parsed->timestampMs);
     }
 
     // 取一份订阅者列表（不持锁做网络 IO）

@@ -10,6 +10,7 @@
 #include "CameraService.h"
 #include "RecordingRepository.h"
 #include "TaskRepository.h"
+#include "ThermalService.h"
 
 int main()
 {
@@ -43,6 +44,9 @@ int main()
 
         o431::globalCameraService() =
             std::make_shared<o431::CameraService>(recordingRepo, recordingsDir);
+
+        /* 热成像 + 环境数据的运行时状态（见 ThermalService） */
+        o431::globalThermalService() = std::make_shared<o431::ThermalService>();
 
         LOG_INFO << "O431_backend ready | SQLite = " << dbPath
                  << " | recordings = " << recordingsDir.string();

@@ -3,6 +3,7 @@
 #include <json/json.h>
 
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -26,8 +27,14 @@ class CameraService {
   public:
     CameraService(std::shared_ptr<RecordingRepository> repo, std::filesystem::path dir);
 
-    /** 处理一帧 JPEG（线程安全）。 */
-    void onFrame(const char *data, std::size_t len);
+    /**
+     * 处理一帧 JPEG（线程安全）。
+     *
+     * data 必须是**纯 JPEG 负载**（不含统一帧头）—— 录像文件里写的就是它。
+     * session/tsMs 来自设备端统一帧头，用于和热成像按时间配对做融合；
+     * 旧固件发裸 JPEG 时传 0，表示这一帧没有时间戳。
+     */
+    void onFrame(const char *data, std::size_t len, uint16_t session, uint32_t tsMs);
 
     /** 最新一帧的副本，没有则返回 nullopt。 */
     std::optional<std::vector<char>> latestFrame() const;
@@ -59,6 +66,11 @@ class CameraService {
     std::vector<char> latest_;
     bool hasFrame_ = false;
     long long lastFrameWallMs_ = 0;
+
+    /* 设备端时间戳（来自统一帧头），用来和热成像按时间配对做融合 */
+    uint16_t devSession_ = 0;
+    uint32_t devTsMs_ = 0;
+    bool hasDevTs_ = false;
 
     std::chrono::steady_clock::time_point fpsWindowStart_{};
     long long fpsWindowFrames_ = 0;
