@@ -22,6 +22,7 @@
 #include <ft6336.h>
 #include <mlx90642.h>
 #include <st7789.h>
+#include <telemetry.h>
 
 #include <zephyr/device.h>
 #include <zephyr/devicetree.h>
@@ -66,8 +67,12 @@ const struct gpio_dt_spec kKey1 = GPIO_DT_SPEC_GET(DT_PATH(zephyr_user), key1_gp
 o431::ap3216::Driver &g_light = o431::ap3216::defaultSensor();
 o431::aht20::Driver &g_aht = o431::aht20::defaultSensor();
 
+/* 板间遥测链路：USART2 -> ESP32-CAM -> 后端 /api/telemetry/upload */
+o431::telemetry::Link &g_tel = o431::telemetry::defaultLink();
+
 bool g_light_ready;
 bool g_aht_ready;
+bool g_tel_ready;
 
 /* AHT20 两拍测量得到的最近一次结果 */
 struct AirSample {
@@ -138,6 +143,13 @@ void mlxSampleThread(void *, void *, void *)
 		g_mlx.frames = frames;
 		g_mlx.valid = (stats.valid_pixels > 0U);
 		k_mutex_unlock(&g_mlx_lock);
+
+		/* 板间遥测：整帧 32x24（1549 字节）发给 ESP32-CAM。
+		 * 在采样线程里发，阻塞 34ms 也不影响 UI（UI 在更高优先级线程）。 */
+		if (g_tel_ready) {
+			(void)g_tel.sendThermal(g_mlx_frame,
+						static_cast<uint32_t>(k_uptime_get()));
+		}
 
 		k_msleep(kMlxSamplePeriodMs);
 	}
@@ -276,6 +288,20 @@ void uiTick(lv_timer_t *timer)
 
 	o431::ui::updateDashboard(data);
 
+	/* 环境数据帧（12 字节负载，2Hz）：和 UI 刷新同频 */
+	if (g_tel_ready && g_air_valid) {
+		o431::telemetry::EnvSample env{};
+
+		env.temp_centi = static_cast<int16_t>(
+			g_air.temperature_c * 100.0f + (g_air.temperature_c >= 0.0f ? 0.5f : -0.5f));
+		env.humidity_centi =
+			static_cast<uint16_t>(g_air.humidity_rh * 100.0f + 0.5f);
+		env.gas_raw = 0; /* MQ-2 还没接 */
+		env.buzzer = 0;
+		env.valid = true;
+		(void)g_tel.sendEnv(env, static_cast<uint32_t>(k_uptime_get()));
+	}
+
 	if (gpio_is_ready_dt(&kStatusLed)) {
 		(void)gpio_pin_toggle_dt(&kStatusLed);
 	}
@@ -332,6 +358,15 @@ auto main() -> int
 	/* 环境光 + 温湿度 */
 	initLight();
 	initClimate();
+
+	/* 板间遥测：对端（ESP32-CAM）不在线也只是发不出去，不影响本机功能 */
+	if (g_tel.init() == 0) {
+		g_tel_ready = true;
+		LOG_INF("telemetry link ready: USART2 @ %u 8N1 -> ESP32-CAM",
+			static_cast<unsigned>(o431::telemetry::kBaudrate));
+	} else {
+		LOG_WRN("telemetry link unavailable (USART2), 板间遥测关闭");
+	}
 
 	if (gpio_is_ready_dt(&kStatusLed)) {
 		(void)gpio_pin_configure_dt(&kStatusLed, GPIO_OUTPUT_INACTIVE);

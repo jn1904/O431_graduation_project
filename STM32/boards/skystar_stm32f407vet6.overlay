@@ -221,6 +221,18 @@
 	};
 };
 
+/*
+ * 板间遥测：USART2 (PD5 TX / PD6 RX) -> ESP32-CAM UART2 (GPIO13 RX / GPIO14 TX)
+ * 460800 8N1；一帧热成像 1549 字节约 34ms，2Hz 热阵列 + 2Hz 环境数据足够。
+ * 对端不在线也只是发不出去，不影响本机 UI/传感器。
+ */
+&usart2 {
+	status = "okay";
+	current-speed = <460800>;
+	pinctrl-0 = <&usart2_tx_pd5 &usart2_rx_pd6>;
+	pinctrl-names = "default";
+};
+
 /* 背光 PWM：PB8 = TIM10_CH1 */
 &timers10 {
 	st,prescaler = <0>;

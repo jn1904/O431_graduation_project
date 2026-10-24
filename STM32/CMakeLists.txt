@@ -7,6 +7,9 @@ project(o431_stm32)
 
 target_sources(app PRIVATE src/main.cpp)
 
+# 统一遥测帧格式（与 ESP32 / 后端共用同一份定义）
+target_include_directories(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../shared/telemetry)
+
 # Hardware drivers.
 add_subdirectory(src/hardware/aht20)
 add_subdirectory(src/hardware/ap3216)
@@ -16,3 +19,6 @@ add_subdirectory(src/hardware/st7789v2)
 
 # UI 页面（LVGL）+ 子集化中文字体。
 add_subdirectory(src/ui)
+
+# 板间遥测：USART2 -> ESP32-CAM
+add_subdirectory(src/telemetry)
