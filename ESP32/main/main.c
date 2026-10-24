@@ -38,6 +38,7 @@
 
 #include "config_store.h"
 #include "prov.h"
+#include "uart_bridge.h"
 #include "ws_client.h"
 
 /* ======================= 需要你改的配置 ======================= */
@@ -576,6 +577,12 @@ void app_main(void)
     ESP_LOGI(TAG, "开始上传到 %s", s_cfg.ws_uri);
     ESP_LOGI(TAG, "自适应码率: 目标 %d bps | 帧率 %d~%d fps (帧大自动降帧率)",
              TARGET_BPS, FPS_MIN, FPS_MAX);
+
+    /*
+     * 板间遥测桥：F407 的 USART2 统一帧 -> 本机 UART2 -> 后端 /api/telemetry/upload。
+     * 相机推流不依赖它，起不来只是遥测缺失。
+     */
+    o431_bridge_start(s_cfg.ws_uri);
 
     /* 抓帧和发送都放到 APP CPU(1)，把 PRO CPU(0) 留给 Wi-Fi/LWIP */
     xTaskCreatePinnedToCore(capture_task, "cam_capture", CAPTURE_TASK_STACK, NULL, 5, NULL, 1);
