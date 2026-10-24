@@ -37,6 +37,24 @@ AHT20 / AP3216C ───────┘        │ 2.0" 屏(SPI1)      (PD5/PD6
 **链路约束**：F407 不直接联网，与泰山派之间**没有任何物理连线**；两者分处同一局域网，
 所有上行流量由 ESP32-CAM 承载。
 
+**板间遥测链路**（已实现）：F407 每 400 ms 发一帧热成像（1549 字节）、每 500 ms 发一帧
+环境数据（13 字节），ESP32-CAM 收到后校验并原样转发到后端的 `/api/telemetry/upload`。
+
+| 信号 | F407 | ESP32-CAM | 说明 |
+|---|---|---|---|
+| F407 TX → ESP32 RX | PD5（USART2_TX） | GPIO13（UART2 RX） | 460800 8N1，必须共地 |
+| F407 RX ← ESP32 TX | PD6（USART2_RX） | GPIO14（UART2 TX） | 只上行时可不接 |
+| GND | GND | GND | 必须共地 |
+
+帧格式在 [`shared/telemetry/telemetry_frame.h`](shared/telemetry/telemetry_frame.h)
+统一维护（STM32 组帧、ESP32 转发、后端 `TelemetryFrame.h` 解析三处一致）。
+主机端交叉校验：
+
+```bash
+g++ -std=c++17 -I shared/telemetry -I O431_backend/models \
+    shared/telemetry/test_telemetry_frame.cc -o /tmp/tel_test && /tmp/tel_test
+```
+
 引脚分配详见 [`doc/STM32F407引脚分配.md`](doc/STM32F407引脚分配.md)（v3.1 定稿），
 界面设计稿见 [`doc/pic/`](doc/pic)（[`index.html`](doc/pic/index.html) 是可交互的
 HTML 版，[`preview.png`](doc/pic/preview.png) 是 320×240 预览图）。
@@ -51,6 +69,7 @@ HTML 版，[`preview.png`](doc/pic/preview.png) 是 320×240 预览图）。
 ├── O431_frontend/    Vue 3 + Vite 浏览器前端（任务管理 + 相机预览）
 ├── STM32/            Zephyr 应用：F407 主控固件（LVGL 仪表盘 + 传感器驱动）
 ├── ESP32/            ESP-IDF 应用：ESP32-CAM 推流固件
+├── shared/           设备与后端共用的二进制协议定义（统一帧格式）
 ├── doc/              硬件与设计文档
 │   ├── STM32F407引脚分配.md
 │   ├── pic/          屏幕 UI 设计稿（HTML + 预览图）
@@ -267,6 +286,7 @@ C++17 Zephyr 应用：F407 主控固件，LVGL v9 仪表盘 + 5 路传感器驱�
 | [`src/hardware/aht20`](STM32/src/hardware/aht20) | I2C1 | AHT20 温湿度（0x38，两拍测量 + CRC-8 校验） |
 | [`src/hardware/mlx90642`](STM32/src/hardware/mlx90642) | I2C1 | MLX90642 32×24 热阵列（0x66；SA 接地时 0x33），16 位块读，独立采样线程 |
 | [`src/ui`](STM32/src/ui) | — | 仪表盘页面 + 子集中文字体 |
+| [`src/telemetry`](STM32/src/telemetry) | USART2（PD5/PD6） | 板间遥测：热成像帧在 MLX 线程发、环境帧在 uiTick 发 |
 
 ### 界面
 
@@ -297,6 +317,9 @@ C++17 Zephyr 应用：F407 主控固件，LVGL v9 仪表盘 + 5 路传感器驱�
 
 应用层是「**单线程 LVGL + 定时轮询**」：中断只做搬运（SPI 刷屏、硬件 I2C 传输），
 业务逻辑全部在线程 / 定时器里。
+
+遥测发送时机：热成像帧在 MLX 采样线程里发（一帧约 34 ms，UI 线程优先级更高不受影响），
+环境帧在 `uiTick` 里发（13 字节，可忽略）。对端不在线时发送失败只丢帧，不影响本机功能。
 
 ### 构建
 
@@ -332,8 +355,8 @@ west flash
 
 - **MQ-2 气体传感器未接入** → 气体卡显示「无数据」；
 - **时钟是开机计时**（`k_uptime`），尚未接 RTC / 网络对时；
-- **设备侧遥测上行未接通**：F407 的 `USART2` 发送统一帧 + ESP32 转发仍待实现，
-  后端目前用 `tools/sim_device.py` 联调；
+- **板间遥测需要物理接线**：F407 PD5/PD6 ↔ ESP32-CAM GPIO13/14（共地、460800 8N1），
+  没接时遥测通道空转（日志里能看到连接/收发统计），相机推流不受影响；
 - **TF 卡 / SDIO 日志**未实现；
 - 曾尝试 **SPI DMA** 与 **LVGL 双缓冲 + flush 线程**，因稳定性 / 内存问题已回退，
   当前为单缓冲同步 flush + 中断刷屏；
@@ -358,6 +381,10 @@ JPEG 帧推给后端。这是架构里「本地设备的唯一 WiFi 出口」那
 - **上传**：WebSocket 长连接推 JPEG 帧（`ws://` 或 `wss://`）。抓帧与发送分为两个
   任务，深度 1 队列丢旧留新，并带自适应码率，避免慢网络下堆积延迟。
 - **相机**：OV2640，QVGA 320×240，硬件 JPEG，`jpeg_quality = 12`。
+- **遥测桥**：UART2（GPIO13 RX / GPIO14 TX，460800 8N1）收 F407 的统一帧，校验后
+  转发到后端的 `/api/telemetry/upload`；遥测通道地址由相机通道地址换路径推导
+  （`/api/camera/upload` → `/api/telemetry/upload`，token 沿用），会话号由网关维护
+  （检测到 F407 时间戳回跳就自增）。独立 WebSocket 连接 + 独立退避，不影响相机帧。
 - **断线重连**：退避 1 / 2 / 4 / 8 / 16 秒循环。
 
 ### 构建 / 烧录
@@ -385,7 +412,8 @@ ESP32/
     ├── config_store.{c,h}    # 配置的 NVS 持久化（Wi-Fi、后端地址、上电计数）
     ├── prov.{c,h}            # SoftAP + DNS + HTTP 配网服务
     ├── prov_page.html        # 配网页面（EMBED_FILES 嵌进固件）
-    └── ws_client.{c,h}       # 极简 WebSocket 客户端（ws / wss）
+    ├── ws_client.{c,h}       # 极简 WebSocket 客户端（ws / wss）
+    └── uart_bridge.{c,h}     # F407 → ESP32 → 后端 的遥测桥
 ```
 
 默认后端地址定义在 `main/config_store.h` 的 `O431_DEFAULT_WS_URI`，配网时可在网页里覆盖。
@@ -405,5 +433,5 @@ ESP32/
 |---|---|
 | `O431_backend` | 可用：任务 CRUD、视频帧汇聚（HTTP + WebSocket）、录像落盘与转码、热成像 / 环境遥测解码与转发 |
 | `O431_frontend` | 可用：任务管理、相机实时预览与录制控制；热成像渲染进行中 |
-| `STM32` 固件 | 可用：LVGL 仪表盘（浅色/深色主题、屏内按钮 + KEY1 切换）、ST7789V2 / FT6336 / AP3216C / AHT20 / MLX90642 五路驱动；遥测上行与 TF 卡待补 |
-| `ESP32` 推流固件 | 可用：网页配网、WebSocket 推流、自适应码率与断线重连；F407 遥测转发待补 |
+| `STM32` 固件 | 可用：LVGL 仪表盘（浅色/深色主题、屏内按钮 + KEY1 切换）、ST7789V2 / FT6336 / AP3216C / AHT20 / MLX90642 五路驱动、USART2 板间遥测上行；TF 卡待补 |
+| `ESP32` 推流固件 | 可用：网页配网、WebSocket 推流、自适应码率与断线重连、F407 遥测帧转发 |

@@ -14,6 +14,8 @@ Ai-Thinker ESP32-CAM（经典 ESP32 + OV2640）通过 Wi-Fi 推流，浏览器�
 - **上传**：WebSocket 长连接把 JPEG 帧推到后端（`ws://` 或 `wss://`），
   抓帧与发送分两个任务、深度 1 队列丢旧留新，带自适应码率。
 - 摄像头：OV2640，QVGA(320x240)，硬件 JPEG，`jpeg_quality = 12`
+- **遥测桥**：从 UART2 收 F407 的遥测帧（热成像 32×24 / 环境数据），校验后转发到
+  后端的 `/api/telemetry/upload`（独立 WebSocket 连接，不影响相机帧）
 - 断线自动重连（退避 1/2/4/8/16 秒循环）
 
 ## 目录
@@ -31,9 +33,40 @@ ESP32/
 │   ├── config_store.{c,h}    # 配置的 NVS 持久化（Wi-Fi、后端地址、上电计数）
 │   ├── prov.{c,h}            # SoftAP + DNS + HTTP 配网服务
 │   ├── prov_page.html        # 配网页面（EMBED_FILES 嵌进固件）
-│   └── ws_client.{c,h}       # 极简 WebSocket 客户端（ws/wss）
+│   ├── ws_client.{c,h}       # 极简 WebSocket 客户端（ws/wss）
+│   └── uart_bridge.{c,h}     # F407 → ESP32 → 后端 的遥测桥
 └── README.md
 ```
+
+## 遥测桥（F407 → 后端）
+
+F407 通过 USART2 持续发两类二进制帧（格式定义见仓库根
+[`shared/telemetry/telemetry_frame.h`](../shared/telemetry/telemetry_frame.h)）：
+
+| 帧类型 | 负载 | 周期 |
+|---|---|---|
+| `0x02` 热成像 | 32×24 个 int16（大端，0.01 °C，无效像素 0xCAA6）= 1536 B | ~400 ms |
+| `0x03` 环境数据 | 温湿度 / 气体 / 蜂鸣器 = 12 B | ~500 ms |
+
+接线（460800 8N1，必须共地）：
+
+| F407 | ESP32-CAM |
+|---|---|
+| PD5（USART2_TX） | GPIO13（UART2 RX） |
+| PD6（USART2_RX） | GPIO14（UART2 TX，只上行时可不接） |
+| GND | GND |
+
+桥的行为：
+
+- 遥测通道地址**由相机通道地址换路径推导**，不需要另外配网：
+  `wss://host/api/camera/upload?token=x` → `wss://host/api/telemetry/upload?token=x`；
+- 解析用共享头文件里的 `o431_frame_scan()`，校验和 / 长度不对就丢 1 字节重新同步；
+- **会话号由 ESP32 维护**：发现 F407 的时间戳回跳（≈ 它重启过）就自增，并差分更新
+  校验和后写回帧头，这样后端不会把重启前后的时间戳混在一起；
+- 通道断了走独立退避重连，期间直接丢帧（热成像可丢，不排队）；
+- 每 5 秒打个统计：`遥测: 收 N 帧 / 发 M / 丢 K / 错 E，通道在线/断开`。
+
+---
 
 ## 配网流程
 
