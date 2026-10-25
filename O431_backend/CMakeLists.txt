@@ -42,6 +42,20 @@ add_executable(${PROJECT_NAME} main.${DEFAULT_SOURCE_EXTENSION})
 find_package(Drogon CONFIG REQUIRED)
 target_link_libraries(${PROJECT_NAME} PRIVATE Drogon::Drogon)
 
+# ---- MQTT 遥测通道（libmosquitto，可选）----
+# 装了 libmosquitto-dev 就启用；没装只告警，HTTP/WebSocket 功能不受影响。
+find_path(MOSQUITTO_INCLUDE_DIR NAMES mosquitto.h)
+find_library(MOSQUITTO_LIBRARY NAMES mosquitto)
+if (MOSQUITTO_INCLUDE_DIR AND MOSQUITTO_LIBRARY)
+    target_include_directories(${PROJECT_NAME} PRIVATE ${MOSQUITTO_INCLUDE_DIR})
+    target_link_libraries(${PROJECT_NAME} PRIVATE ${MOSQUITTO_LIBRARY})
+    target_compile_definitions(${PROJECT_NAME} PRIVATE O431_HAVE_MQTT=1)
+    message(STATUS "MQTT: 已启用（${MOSQUITTO_LIBRARY}）")
+else ()
+    message(WARNING "libmosquitto 未找到，MQTT 遥测通道不编译"
+                    "（sudo apt install libmosquitto-dev）")
+endif ()
+
 # ##############################################################################
 
 if (CMAKE_CXX_STANDARD LESS 17)

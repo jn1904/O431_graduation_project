@@ -2,9 +2,6 @@
 
 #include <drogon/WebSocketController.h>
 
-#include <memory>
-#include <mutex>
-#include <set>
 #include <string>
 
 namespace o431 {
@@ -15,8 +12,8 @@ namespace o431 {
  *   /api/telemetry/upload?token=xxx   ESP32 上传二进制帧（统一帧格式）
  *   /api/telemetry/live               浏览器订阅，实时接收每一帧
  *
- * 和视频那条连接（/api/camera/upload）完全独立 —— 这是必须的：
- * TCP 队头阻塞会让一个 4KB 视频帧把遥测堵在后面，反过来也一样。
+ * 订阅者登记在 LiveHub::telemetry() 里 —— MQTT 订阅线程也往同一个 Hub 广播，
+ * 所以设备走 WebSocket 还是走 MQTT，浏览器端完全透明。
  *
  * 帧格式见 models/TelemetryFrame.h。
  */
@@ -38,11 +35,6 @@ class ThermalWsController : public drogon::WebSocketController<ThermalWsControll
 
   private:
     static std::string deviceToken();
-
-    std::mutex mutex_;
-    std::set<std::weak_ptr<drogon::WebSocketConnection>,
-             std::owner_less<std::weak_ptr<drogon::WebSocketConnection>>>
-        viewers_;
 };
 
 }  // namespace o431

@@ -3,9 +3,8 @@
 #include <drogon/drogon.h>
 
 #include <cstdlib>
-#include <exception>
-#include <vector>
 
+#include "LiveHub.h"
 #include "TelemetryFrame.h"
 #include "ThermalService.h"
 
@@ -36,9 +35,8 @@ void ThermalWsController::handleNewConnection(const HttpRequestPtr &req,
         return;
     }
 
-    std::lock_guard<std::mutex> lock(mutex_);
-    viewers_.insert(conn);
-    LOG_INFO << "telemetry viewer connected, total = " << viewers_.size();
+    LiveHub::telemetry().add(conn);
+    LOG_INFO << "telemetry viewer connected, total = " << LiveHub::telemetry().size();
 }
 
 void ThermalWsController::handleNewMessage(const WebSocketConnectionPtr &conn,
@@ -71,40 +69,13 @@ void ThermalWsController::handleNewMessage(const WebSocketConnectionPtr &conn,
         }
     }
 
-    /* 取一份订阅者列表（不持锁做网络 IO） */
-    std::vector<WebSocketConnectionPtr> targets;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        for (auto it = viewers_.begin(); it != viewers_.end();) {
-            if (auto viewer = it->lock()) {
-                targets.push_back(std::move(viewer));
-                ++it;
-            } else {
-                it = viewers_.erase(it);
-            }
-        }
-    }
-
-    /* 原样转发（连着头部里的 session/时间戳），前端两路可以用同一个解析器 */
-    for (const auto &viewer : targets) {
-        try {
-            viewer->send(message, WebSocketMessageType::Binary);
-        } catch (const std::exception &e) {
-            LOG_WARN << "broadcast telemetry to viewer failed: " << e.what();
-        }
-    }
+    /* 原样转发（连着头部里的 session / 时间戳），前端两路可以用同一个解析器 */
+    LiveHub::telemetry().broadcast(message.data(), message.size());
 }
 
 void ThermalWsController::handleConnectionClosed(const WebSocketConnectionPtr &conn)
 {
-    std::lock_guard<std::mutex> lock(mutex_);
-    for (auto it = viewers_.begin(); it != viewers_.end();) {
-        if (it->expired() || it->lock() == conn) {
-            it = viewers_.erase(it);
-        } else {
-            ++it;
-        }
-    }
+    LiveHub::telemetry().remove(conn);
 }
 
 }  // namespace o431

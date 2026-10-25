@@ -8,6 +8,7 @@
 #include <system_error>
 
 #include "CameraService.h"
+#include "MqttSubscriber.h"
 #include "RecordingRepository.h"
 #include "TaskRepository.h"
 #include "ThermalService.h"
@@ -47,6 +48,16 @@ int main()
 
         /* 热成像 + 环境数据的运行时状态（见 ThermalService） */
         o431::globalThermalService() = std::make_shared<o431::ThermalService>();
+
+        /*
+         * MQTT 遥测通道（可选）：订阅 broker 上的热成像/环境帧，解析后喂给
+         * ThermalService / CameraService，并经 LiveHub 转发给浏览器。
+         * broker 不在线只打日志，HTTP/WebSocket 服务不受影响（设备仍可走 WS 上传）。
+         */
+        o431::globalMqttSubscriber() = std::make_shared<o431::MqttSubscriber>();
+        if (!o431::globalMqttSubscriber()->start()) {
+            LOG_WARN << "MQTT 遥测通道未启动（设备可继续用 WebSocket 上传）";
+        }
 
         LOG_INFO << "O431_backend ready | SQLite = " << dbPath
                  << " | recordings = " << recordingsDir.string();

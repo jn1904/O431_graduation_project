@@ -3,10 +3,9 @@
 #include <drogon/drogon.h>
 
 #include <cstdlib>
-#include <exception>
-#include <vector>
 
 #include "CameraService.h"
+#include "LiveHub.h"
 #include "TelemetryFrame.h"
 
 using namespace drogon;
@@ -23,8 +22,10 @@ void CameraWsController::handleNewConnection(const HttpRequestPtr &req,
                                              const WebSocketConnectionPtr &conn)
 {
     const bool isUpload = req->path().rfind("/api/camera/upload", 0) == 0;
+
     LOG_INFO << "WS new connection: path=[" << req->path() << "] token=["
              << req->getParameter("token") << "] isUpload=" << isUpload;
+
     if (isUpload) {
         if (req->getParameter("token") != cameraToken()) {
             LOG_WARN << "camera uploader rejected: bad token from " << conn->peerAddr().toIp();
@@ -35,9 +36,8 @@ void CameraWsController::handleNewConnection(const HttpRequestPtr &req,
         return;
     }
 
-    std::lock_guard<std::mutex> lock(mutex_);
-    viewers_.insert(conn);
-    LOG_INFO << "camera viewer connected, total = " << viewers_.size();
+    LiveHub::camera().add(conn);
+    LOG_INFO << "camera viewer connected, total = " << LiveHub::camera().size();
 }
 
 void CameraWsController::handleNewMessage(const WebSocketConnectionPtr &conn,
@@ -68,39 +68,12 @@ void CameraWsController::handleNewMessage(const WebSocketConnectionPtr &conn,
                          parsed->session, parsed->timestampMs);
     }
 
-    // 取一份订阅者列表（不持锁做网络 IO）
-    std::vector<WebSocketConnectionPtr> targets;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        for (auto it = viewers_.begin(); it != viewers_.end();) {
-            if (auto viewer = it->lock()) {
-                targets.push_back(std::move(viewer));
-                ++it;
-            } else {
-                it = viewers_.erase(it);
-            }
-        }
-    }
-
-    for (const auto &viewer : targets) {
-        try {
-            viewer->send(message, WebSocketMessageType::Binary);
-        } catch (const std::exception &e) {
-            LOG_WARN << "broadcast to viewer failed: " << e.what();
-        }
-    }
+    LiveHub::camera().broadcast(message.data(), message.size());
 }
 
 void CameraWsController::handleConnectionClosed(const WebSocketConnectionPtr &conn)
 {
-    std::lock_guard<std::mutex> lock(mutex_);
-    for (auto it = viewers_.begin(); it != viewers_.end();) {
-        if (it->expired() || it->lock() == conn) {
-            it = viewers_.erase(it);
-        } else {
-            ++it;
-        }
-    }
+    LiveHub::camera().remove(conn);
 }
 
 }  // namespace o431

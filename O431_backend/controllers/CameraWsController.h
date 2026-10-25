@@ -2,9 +2,6 @@
 
 #include <drogon/WebSocketController.h>
 
-#include <memory>
-#include <mutex>
-#include <set>
 #include <string>
 
 namespace o431 {
@@ -14,8 +11,7 @@ namespace o431 {
  *   /api/camera/upload?token=xxx  — ESP32 上传二进制 JPEG 帧（发完不等回包）
  *   /api/camera/live              — 浏览器订阅，实时接收每一帧
  *
- * 相比每帧一次 HTTP 请求-响应，长连接把"每帧一个 RTT"消掉了，
- * 帧率不再被网络延迟限制。
+ * 订阅者登记在 LiveHub::camera() 里（MQTT 的 video 主题也往这里广播）。
  */
 class CameraWsController : public drogon::WebSocketController<CameraWsController> {
   public:
@@ -35,11 +31,6 @@ class CameraWsController : public drogon::WebSocketController<CameraWsController
 
   private:
     static std::string cameraToken();
-
-    std::mutex mutex_;
-    std::set<std::weak_ptr<drogon::WebSocketConnection>,
-             std::owner_less<std::weak_ptr<drogon::WebSocketConnection>>>
-        viewers_;
 };
 
 }  // namespace o431

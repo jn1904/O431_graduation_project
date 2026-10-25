@@ -1,0 +1,88 @@
+#include "LiveHub.h"
+
+#include <drogon/drogon.h>
+
+#include <exception>
+#include <utility>
+#include <vector>
+
+namespace o431 {
+
+LiveHub &LiveHub::camera()
+{
+    static LiveHub hub;
+    return hub;
+}
+
+LiveHub &LiveHub::telemetry()
+{
+    static LiveHub hub;
+    return hub;
+}
+
+void LiveHub::add(const drogon::WebSocketConnectionPtr &conn)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    viewers_.insert(conn);
+    LOG_INFO << "live viewer connected, total = " << viewers_.size();
+}
+
+void LiveHub::remove(const drogon::WebSocketConnectionPtr &conn)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (auto it = viewers_.begin(); it != viewers_.end();) {
+        if (it->expired() || it->lock() == conn) {
+            it = viewers_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+std::size_t LiveHub::size() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::size_t n = 0;
+    for (const auto &v : viewers_) {
+        if (!v.expired()) {
+            ++n;
+        }
+    }
+    return n;
+}
+
+void LiveHub::broadcast(const char *data, std::size_t len)
+{
+    if (data == nullptr || len == 0) {
+        return;
+    }
+
+    /* 取一份订阅者列表（不持锁做网络 IO） */
+    std::vector<drogon::WebSocketConnectionPtr> targets;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (auto it = viewers_.begin(); it != viewers_.end();) {
+            if (auto viewer = it->lock()) {
+                targets.push_back(std::move(viewer));
+                ++it;
+            } else {
+                it = viewers_.erase(it);
+            }
+        }
+    }
+
+    if (targets.empty()) {
+        return;
+    }
+
+    const std::string frame(data, len);
+    for (const auto &viewer : targets) {
+        try {
+            viewer->send(frame, drogon::WebSocketMessageType::Binary);
+        } catch (const std::exception &e) {
+            LOG_WARN << "live broadcast failed: " << e.what();
+        }
+    }
+}
+
+}  // namespace o431
