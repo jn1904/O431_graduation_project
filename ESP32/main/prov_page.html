@@ -60,6 +60,27 @@
     <div class="hint">局域网：ws://192.168.x.x:5555/api/camera/upload?token=o431-cam-token<br>
                       公网： wss://test.o431.dpdns.org/api/camera/upload?token=o431-cam-token</div>
 
+    <p style="font-weight:600;margin:22px 0 4px">MQTT（遥测 / 指令）</p>
+    <div class="hint" style="margin:0 0 8px">
+      热成像/环境数据和指令走 MQTT；相机画面仍走上面的 WebSocket。
+    </div>
+
+    <label for="mqttHost">MQTT 服务器</label>
+    <div class="row">
+      <input id="mqttHost" placeholder="192.168.74.201">
+      <input id="mqttPort" style="flex:0 0 96px" placeholder="1884">
+    </div>
+
+    <label for="mqttUser">用户名（留空 = 匿名）</label>
+    <input id="mqttUser" placeholder="o431-cam">
+
+    <label for="mqttPass">密码</label>
+    <input id="mqttPass" type="password" placeholder="留空 = 不修改">
+
+    <label for="mqttPrefix">主题前缀</label>
+    <input id="mqttPrefix" placeholder="o431">
+    <div class="hint">实际主题：前缀/MAC后6位/thermal|env|status|cmd</div>
+
     <div class="actions">
       <button type="submit" id="btnSave">保存并重启</button>
     </div>
@@ -107,6 +128,11 @@
         $('uri').value = c.uri || '';
         if (c.ssid) { $('ssid').value = c.ssid; }
         $('pass').placeholder = c.has_pass ? '留空 = 不修改' : '无密码就留空';
+        $('mqttHost').value = c.mqtt_host || '';
+        $('mqttPort').value = c.mqtt_port || 1884;
+        $('mqttUser').value = c.mqtt_user || '';
+        $('mqttPrefix').value = c.mqtt_prefix || 'o431';
+        $('mqttPass').placeholder = c.has_mqtt_pass ? '留空 = 不修改' : '留空 = 匿名';
       })
       .catch(function () { show('err', '读取当前配置失败'); });
   }
@@ -136,9 +162,19 @@
     body.set('ssid', $('ssid').value.trim());
     body.set('pass', $('pass').value);
     body.set('uri', $('uri').value.trim());
+    body.set('mqtt_host', $('mqttHost').value.trim());
+    body.set('mqtt_port', $('mqttPort').value.trim());
+    body.set('mqtt_user', $('mqttUser').value.trim());
+    body.set('mqtt_pass', $('mqttPass').value);
+    body.set('mqtt_prefix', $('mqttPrefix').value.trim());
 
     if (!body.get('ssid')) { show('err', '请填写 WiFi 名称'); return; }
     if (!/^wss?:\/\/.+/.test(body.get('uri'))) { show('err', '后端地址必须以 ws:// 或 wss:// 开头'); return; }
+    if (!body.get('mqtt_host')) { show('err', '请填写 MQTT 服务器地址'); return; }
+    if (!/^[0-9]{1,5}$/.test(body.get('mqtt_port')) ||
+        Number(body.get('mqtt_port')) < 1 || Number(body.get('mqtt_port')) > 65535) {
+      show('err', 'MQTT 端口不合法（1~65535）'); return;
+    }
 
     btn.disabled = true;
     show('info', '正在保存…');

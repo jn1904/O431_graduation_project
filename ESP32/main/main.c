@@ -37,6 +37,7 @@
 #include "esp_sntp.h"
 
 #include "config_store.h"
+#include "mqtt_uplink.h"
 #include "prov.h"
 #include "uart_bridge.h"
 #include "ws_client.h"
@@ -579,10 +580,13 @@ void app_main(void)
              TARGET_BPS, FPS_MIN, FPS_MAX);
 
     /*
-     * 板间遥测桥：F407 的 USART2 统一帧 -> 本机 UART2 -> 后端 /api/telemetry/upload。
-     * 相机推流不依赖它，起不来只是遥测缺失。
+     * 通道分工（2026-10 定稿）：
+     *   - 相机 JPEG：WebSocket（s_cfg.ws_uri，见 ws_client.c）
+     *   - 遥测（热成像 / 环境）+ 指令：MQTT（broker 来自配网页面）
+     * F407 的 USART2 统一帧由 uart_bridge 解析后按类型发布到 MQTT。
      */
-    o431_bridge_start(s_cfg.ws_uri);
+    o431_mqtt_uplink_start(&s_cfg);
+    o431_bridge_start();
 
     /* 抓帧和发送都放到 APP CPU(1)，把 PRO CPU(0) 留给 Wi-Fi/LWIP */
     xTaskCreatePinnedToCore(capture_task, "cam_capture", CAPTURE_TASK_STACK, NULL, 5, NULL, 1);

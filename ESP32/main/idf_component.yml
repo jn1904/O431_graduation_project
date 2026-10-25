@@ -1,3 +1,5 @@
 dependencies:
   idf: ">=4.4"
   espressif/esp32-camera: "^2.0.4"
+  # IDF v6.1 里 MQTT 已从核心组件移到组件管理器，这里显式声明
+  espressif/mqtt: "^1.1.0"

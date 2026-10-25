@@ -1,64 +1,62 @@
 /*
  * 运行期配置的持久化（NVS）
  *
- * 把原来写死在 main.c 里的 WiFi 和后端地址挪到这里，配网页面写进 NVS，
- * 掉电不丢。以后换网络 / 在局域网 ws:// 和公网 wss:// 之间切换，
- * 都不用再重新编译烧录。
+ * 三组配置：
+ *   1) WiFi（必须由配网页面设置，固件不硬编码）
+ *   2) 相机 WebSocket 地址（JPEG 帧通道）
+ *   3) MQTT broker（遥测 + 指令通道）
  */
 #pragma once
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
-#define CFG_SSID_MAX  33    /* 32 字符 + '\0' */
-#define CFG_PASS_MAX  65    /* 64 字符 + '\0' */
-#define CFG_URI_MAX   256
+#define CFG_SSID_MAX   33    /* 32 字符 + '\0' */
+#define CFG_PASS_MAX   65    /* 64 字符 + '\0' */
+#define CFG_URI_MAX    256
+#define CFG_HOST_MAX   64
+#define CFG_USER_MAX   33
+#define CFG_PREFIX_MAX 33
 
 typedef struct {
+    /* WiFi */
     char wifi_ssid[CFG_SSID_MAX];
     char wifi_pass[CFG_PASS_MAX];
+
+    /* 相机 JPEG：WebSocket */
     char ws_uri[CFG_URI_MAX];
+
+    /* 遥测 + 指令：MQTT */
+    char mqtt_host[CFG_HOST_MAX];
+    uint16_t mqtt_port;
+    char mqtt_user[CFG_USER_MAX];
+    char mqtt_pass[CFG_PASS_MAX];
+    char mqtt_prefix[CFG_PREFIX_MAX];
 } o431_config_t;
 
-/*
- * 编译期兜底默认值。
- *
- * 这里**故意不提供 WiFi 默认值** —— 固件里不硬编码任何热点账号密码，
- * 也不保证能连上任何网络。WiFi 必须由用户通过配网页面设置一次。
- * 所以"WiFi 为空"就是"还没配过网"的标志，app_main 据此进配网模式。
- */
-#define O431_DEFAULT_WS_URI     "wss://test.o431.dpdns.org/api/camera/upload?token=o431-cam-token"
+/* 编译期兜底默认值 */
+#define O431_DEFAULT_WS_URI      "wss://test.o431.dpdns.org/api/camera/upload?token=o431-cam-token"
+#define O431_DEFAULT_MQTT_HOST   "192.168.74.201"
+#define O431_DEFAULT_MQTT_PORT   1884
+#define O431_DEFAULT_MQTT_PREFIX "o431"
 
-/*
- * 读配置：NVS 有就用 NVS 的。
- * 没配过网时 wifi_ssid 会是空字符串（这是"没配置"的标志，不是错误）。
- */
+/* 读配置（NVS 有就用，没有用默认值；WiFi 一律不设默认） */
 void config_load(o431_config_t *cfg);
 
-/* 写配置到 NVS。全部字段都会落盘。成功返回 true。 */
+/* 写配置到 NVS */
 bool config_save(const o431_config_t *cfg);
 
-/*
- * NVS 里是否存过非空的 WiFi 名称。
- * false 就表示还没配过网 —— app_main 会直接进配网模式，不去尝试连接。
- */
+/* NVS 里是否存过非空 WiFi 名称；false 表示还没配过网 */
 bool config_has_wifi(void);
 
-/* 清掉全部配置，回到"未配网"状态。配网页面的"恢复默认"用。 */
+/* 清掉全部配置 */
 void config_erase(void);
 
-/*
- * 快速上电计数器：连续上电 N 次（每次都不到清零时限）就强制进配网。
- *
- * 这是"已经配好之后想再改配置"的唯一入口 —— 否则一旦 WiFi 连得上，
- * 就再也没办法进配网页了（配网触发条件只有"连不上 WiFi"）。
- * Tasmota / ESPHome 用的也是这个办法，不需要任何额外硬件。
- *
- * config_boot_count_inc() 自增并返回新值；config_boot_count_clear() 清零，
- * 由 app_main 在正常运行若干秒后调用。
- */
+/* 快速上电计数器（连续上电 N 次强制进配网） */
 int config_boot_count_inc(void);
 void config_boot_count_clear(void);
 
-/* 简单校验后端地址，配网页保存前调用。合法返回 true。 */
+/* 相机 WS / MQTT 地址合法性 */
 bool config_uri_valid(const char *uri);
+bool config_mqtt_host_valid(const char *host);

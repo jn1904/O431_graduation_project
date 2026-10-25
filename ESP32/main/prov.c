@@ -272,13 +272,23 @@ static esp_err_t h_cfg(httpd_req_t *req)
 
     char ssid[CFG_SSID_MAX * 6];
     char uri[CFG_URI_MAX * 2];
+    char mqtt_host[CFG_HOST_MAX * 2];
+    char mqtt_user[CFG_USER_MAX * 2];
+    char mqtt_prefix[CFG_PREFIX_MAX * 2];
     json_escape(cfg.wifi_ssid, ssid, sizeof(ssid));
     json_escape(cfg.ws_uri, uri, sizeof(uri));
+    json_escape(cfg.mqtt_host, mqtt_host, sizeof(mqtt_host));
+    json_escape(cfg.mqtt_user, mqtt_user, sizeof(mqtt_user));
+    json_escape(cfg.mqtt_prefix, mqtt_prefix, sizeof(mqtt_prefix));
 
-    static char buf[1024];
+    static char buf[2048];
     snprintf(buf, sizeof(buf),
-             "{\"ssid\":\"%s\",\"uri\":\"%s\",\"has_pass\":%s}",
-             ssid, uri, cfg.wifi_pass[0] ? "true" : "false");
+             "{\"ssid\":\"%s\",\"uri\":\"%s\",\"has_pass\":%s,"
+             "\"mqtt_host\":\"%s\",\"mqtt_port\":%u,\"mqtt_user\":\"%s\","
+             "\"has_mqtt_pass\":%s,\"mqtt_prefix\":\"%s\"}",
+             ssid, uri, cfg.wifi_pass[0] ? "true" : "false", mqtt_host,
+             (unsigned)cfg.mqtt_port, mqtt_user, cfg.mqtt_pass[0] ? "true" : "false",
+             mqtt_prefix);
 
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
@@ -356,6 +366,11 @@ static esp_err_t h_save(httpd_req_t *req)
     char v_ssid[CFG_SSID_MAX];
     char v_pass[CFG_PASS_MAX];
     char v_uri[CFG_URI_MAX];
+    char v_mqtt_host[CFG_HOST_MAX];
+    char v_mqtt_port[8];
+    char v_mqtt_user[CFG_USER_MAX];
+    char v_mqtt_pass[CFG_PASS_MAX];
+    char v_mqtt_prefix[CFG_PREFIX_MAX];
     bool trunc = false;
     const char *err = NULL;
 
@@ -383,12 +398,61 @@ static esp_err_t h_save(httpd_req_t *req)
             strlcpy(cfg.ws_uri, v_uri, sizeof(cfg.ws_uri));
         }
     }
+    /* ---- MQTT：遥测 / 指令通道 ---- */
+    if (err == NULL &&
+        form_field(body, "mqtt_host", v_mqtt_host, sizeof(v_mqtt_host), &trunc) &&
+        v_mqtt_host[0] != '\0') {
+        if (trunc) {
+            err = "MQTT 主机名太长";
+        } else {
+            strlcpy(cfg.mqtt_host, v_mqtt_host, sizeof(cfg.mqtt_host));
+        }
+    }
+    if (err == NULL &&
+        form_field(body, "mqtt_port", v_mqtt_port, sizeof(v_mqtt_port), &trunc) &&
+        v_mqtt_port[0] != '\0') {
+        const int port = atoi(v_mqtt_port);
+        if (port < 1 || port > 65535) {
+            err = "MQTT 端口不合法（1~65535）";
+        } else {
+            cfg.mqtt_port = (uint16_t)port;
+        }
+    }
+    if (err == NULL &&
+        form_field(body, "mqtt_user", v_mqtt_user, sizeof(v_mqtt_user), &trunc)) {
+        if (trunc) {
+            err = "MQTT 用户名太长";
+        } else {
+            strlcpy(cfg.mqtt_user, v_mqtt_user, sizeof(cfg.mqtt_user));
+        }
+    }
+    /* 密码留空 = 不修改（和 WiFi 密码一致） */
+    if (err == NULL &&
+        form_field(body, "mqtt_pass", v_mqtt_pass, sizeof(v_mqtt_pass), &trunc) &&
+        v_mqtt_pass[0] != '\0') {
+        if (trunc) {
+            err = "MQTT 密码太长";
+        } else {
+            strlcpy(cfg.mqtt_pass, v_mqtt_pass, sizeof(cfg.mqtt_pass));
+        }
+    }
+    if (err == NULL &&
+        form_field(body, "mqtt_prefix", v_mqtt_prefix, sizeof(v_mqtt_prefix), &trunc) &&
+        v_mqtt_prefix[0] != '\0') {
+        if (trunc) {
+            err = "MQTT 主题前缀太长";
+        } else {
+            strlcpy(cfg.mqtt_prefix, v_mqtt_prefix, sizeof(cfg.mqtt_prefix));
+        }
+    }
 
     if (err == NULL) {
         if (cfg.wifi_ssid[0] == '\0') {
             err = "WiFi 名称不能为空";
         } else if (!config_uri_valid(cfg.ws_uri)) {
             err = "后端地址必须以 ws:// 或 wss:// 开头";
+        } else if (!config_mqtt_host_valid(cfg.mqtt_host)) {
+            err = "MQTT 主机名不能为空，也不要带 mqtt://";
         }
     }
 
