@@ -1,1 +1,0 @@
-source "/home/o431/.espressif/tools/activate_idf_v6.1.sh"
