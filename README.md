@@ -1,4 +1,4 @@
-# O431 毕业设计
+# O431 双光融合项目
 
 面向 **「本地设备 + 边缘服务器」** 架构的嵌入式热成像 / 视觉采集系统。
 
@@ -11,12 +11,17 @@
 ## 系统架构
 
 ```
-MLX90642 32x24 热阵列 ──I2C1──> STM32F407VET6 ──USART2──> ESP32-CAM ──WiFi──> 泰山派 3M-RK3576 ──> 云
-AHT20 / AP3216C ───────┘        │ 2.0" 屏(SPI1)      (PD5/PD6)              (Drogon 后端 + Vue 前端)
-                                └ 触摸(FT6336) / 背光 PWM
+MLX90642 32x24 热阵列 ──I2C1──> STM32F407VET6 ──USART2(PD5/PD6)──> ESP32-CAM
+AHT20 / AP3216C ───────┘          │ 2.0" 屏(SPI1) + 触摸(FT6336)      │
+                                  └ 背光 PWM(TIM10_CH1)              ├─ 相机 JPEG ──WebSocket──┐
+                                                                     └─ 热成像/环境/指令 ──MQTT ┤
+                                                                                                ▼
+                                   泰山派 3M-RK3576（Drogon 后端 + Vue 前端）────────────> 云
+                                   ├─ MQTT broker（mosquitto :1884）：订阅遥测 / 下发指令
+                                   └─ cloudflared 隧道对外
 ```
 
-**主干数据流**：热阵列 → F407 → ESP32-CAM → RK3576 后端 → 浏览器 / 云。
+**主干数据流**：热阵列 → F407 → ESP32-CAM →「相机走 WebSocket、遥测/指令走 MQTT」→ RK3576 后端 → 浏览器 / 云。
 
 **各节点挂载**：
 
@@ -25,20 +30,24 @@ AHT20 / AP3216C ───────┘        │ 2.0" 屏(SPI1)      (PD5/PD6
   - `SPI1` / `I2C` → 2.0″ 触摸屏（ST7789V2 + FT6336，POGO PIN）
   - `TIM10_CH1` → 背光 PWM（PB8）
   - `SDIO` → TF 卡（本地日志，规划中）
-  - `USART2`（PD5/PD6）↔ ESP32-CAM UART0
+  - `USART2`（PD5/PD6）↔ ESP32-CAM UART2（GPIO13/14）
 - **ESP32-CAM**（本地设备的唯一 WiFi 出口）
-  - OV2640 取像，硬件 JPEG，MJPEG / 抓拍，WebSocket 上行
-  - 规划中：把 F407 的遥测帧（热成像 + 环境数据）一并转发给后端
+  - OV2640 取像，硬件 JPEG，逐帧 JPEG over WebSocket 上行
+  - F407 的遥测帧（热成像 + 环境数据）与设备指令走 MQTT
+- **MQTT broker**（mosquitto）
+  - 开发配置：[`O431_backend/deploy/mqtt/`](O431_backend/deploy/mqtt)，监听 `0.0.0.0:1884`
+  - 设备与后端都连它：主题 `o431/<dev>/thermal|env|status|ack|cmd`
 - **泰山派 3M-RK3576**（边缘服务器）
-  - `O431_backend`：帧汇聚、录像落盘、WebSocket 转发、遥测解码
+  - `O431_backend`：帧汇聚、录像落盘、WebSocket 转发、遥测解码、MQTT 订阅与指令下发
   - `O431_frontend`：浏览器端任务管理与实时监控
   - Cloudflare Tunnel 对外暴露
 
 **链路约束**：F407 不直接联网，与泰山派之间**没有任何物理连线**；两者分处同一局域网，
-所有上行流量由 ESP32-CAM 承载。
+所有上行流量由 ESP32-CAM 承载：相机帧走 WebSocket 到后端，遥测/指令走同一网段的 MQTT broker。
 
-**板间遥测链路**（已实现）：F407 每 400 ms 发一帧热成像（1549 字节）、每 500 ms 发一帧
-环境数据（13 字节），ESP32-CAM 收到后校验并原样转发到后端的 `/api/telemetry/upload`。
+**板间遥测链路**（已实现）：F407 每 ~400 ms 发一帧热成像（1549 字节）、每 ~500 ms 发一帧
+环境数据（25 字节），ESP32-CAM 校验/补会话号后发布到 MQTT（`o431/<dev>/thermal|env`），
+后端订阅解码。通道分工与主题表见 [`doc/MQTT通道.md`](doc/MQTT通道.md)。
 
 | 信号 | F407 | ESP32-CAM | 说明 |
 |---|---|---|---|
@@ -55,9 +64,16 @@ g++ -std=c++17 -I shared/telemetry -I O431_backend/models \
     shared/telemetry/test_telemetry_frame.cc -o /tmp/tel_test && /tmp/tel_test
 ```
 
-引脚分配详见 [`doc/STM32F407引脚分配.md`](doc/STM32F407引脚分配.md)（v3.1 定稿），
-界面设计稿见 [`doc/pic/`](doc/pic)（[`index.html`](doc/pic/index.html) 是可交互的
-HTML 版，[`preview.png`](doc/pic/preview.png) 是 320×240 预览图）。
+硬件与协议文档：
+
+| 文档 | 内容 |
+|---|---|
+| [`doc/硬件配置总览.md`](doc/硬件配置总览.md) | **以代码为准**的硬件/接口总览（引脚、总线、帧格式、差异清单） |
+| [`doc/STM32F407引脚分配.md`](doc/STM32F407引脚分配.md) | 引脚分配 v3.2（已按实现校正） |
+| [`doc/MLX90642帧格式.md`](doc/MLX90642帧格式.md) | 传感器原始帧 + 线上统一帧，含示意图与生成脚本 |
+| [`doc/MQTT通道.md`](doc/MQTT通道.md) | broker 部署、主题/QoS/retain、设备与后端实现、联调步骤 |
+| [`doc/pic/`](doc/pic) | 屏幕 UI 设计稿（[`index.html`](doc/pic/index.html) 可交互，[`preview.png`](doc/pic/preview.png) 预览图） |
+| [`doc/tools/`](doc/tools) | 文档配图生成脚本（Python + OpenCV / C++） |
 
 ---
 
@@ -65,15 +81,18 @@ HTML 版，[`preview.png`](doc/pic/preview.png) 是 320×240 预览图）。
 
 ```
 .
-├── O431_backend/     Drogon + SQLite 边缘服务器后端（含遥测解码）
+├── O431_backend/     Drogon + SQLite 边缘服务器后端（MQTT 订阅 + 指令下发）
 ├── O431_frontend/    Vue 3 + Vite 浏览器前端（任务管理 + 相机预览）
 ├── STM32/            Zephyr 应用：F407 主控固件（LVGL 仪表盘 + 传感器驱动）
-├── ESP32/            ESP-IDF 应用：ESP32-CAM 推流固件
+├── ESP32/            ESP-IDF 应用：ESP32-CAM 固件（相机 WS + MQTT 遥测/指令）
 ├── shared/           设备与后端共用的二进制协议定义（统一帧格式）
-├── doc/              硬件与设计文档
-│   ├── STM32F407引脚分配.md
-│   ├── pic/          屏幕 UI 设计稿（HTML + 预览图）
-│   └── MLX90642-Datasheet-Melexis.pdf
+├── doc/              硬件 / 协议文档
+│   ├── 硬件配置总览.md        以代码为准的硬件与接口总览
+│   ├── STM32F407引脚分配.md    引脚分配 v3.2
+│   ├── MLX90642帧格式.md       热成像两层帧格式 + 示意图
+│   ├── MQTT通道.md             MQTT broker / 主题 / 联调
+│   ├── pic/                  屏幕 UI 设计稿（HTML + 预览图）
+│   └── tools/                文档配图生成脚本（Python / OpenCV / C++）
 ├── .tools/           本地 Zephyr 工具链补丁
 ├── zephyr-env.sh     Zephyr / west 环境脚本
 └── espidf-env.sh     ESP-IDF 环境脚本
@@ -94,6 +113,7 @@ HTML 版，[`preview.png`](doc/pic/preview.png) 是 320×240 预览图）。
 
 | 子项目 | 一条命令 | 输出 |
 |---|---|---|
+| MQTT broker | `O431_backend/deploy/mqtt/start-dev-broker.sh` | `0.0.0.0:1884`（mosquitto） |
 | 后端 | `cd O431_backend && cmake -B build -S . && cmake --build build -j` | `./build/O431_backend`（:5555） |
 | 前端 | `cd O431_frontend && npm i && npm run dev` | http://localhost:5173 |
 | STM32 | `source ./zephyr-env.sh && cd STM32 && west build -b skystar_stm32f407vet6 && west flash` | 屏上仪表盘 |
@@ -152,7 +172,14 @@ cmake --build build -j
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/thermal/latest` | 最新一帧（原样返回统一帧格式，含 12 字节头） |
-| GET | `/api/thermal/status` | 在线 / fps / 会话 ID / 最新环境数据 |
+| GET | `/api/thermal/status` | 在线 / fps / 会话 ID / 最新环境数据（别名 `/api/telemetry/status`） |
+
+**设备控制（指令走 MQTT）**
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/api/device/cmd` | `{"device":"3f2a1c","cmd":"ping"}` → 发布到 `<prefix>/<dev>/cmd` |
+| GET | `/api/device/status` | MQTT 连接状态 + 最近一次设备 status / ack |
 
 **示例**：`/api/hello`、`/api/echo?name=x`、`/api/health`。
 
@@ -162,11 +189,28 @@ cmake --build build -j
 |---|---|---|
 | `/api/camera/upload?token=xxx` | ESP32 上传端 | 推送二进制 JPEG 帧 |
 | `/api/camera/live` | 浏览器订阅端 | 实时接收每一帧 |
-| `/api/telemetry/upload?token=xxx` | 设备遥测上传端 | 推送统一帧（热成像 / 环境数据） |
+| `/api/telemetry/upload?token=xxx` | 设备遥测上传端（兼容保留） | 推送统一帧；设备已改走 MQTT，此接口留给旧固件/调试 |
 | `/api/telemetry/live` | 浏览器订阅端 | 实时接收热成像与环境帧 |
 
 长连接把「每帧一个 RTT」消掉，帧率不再被网络延迟限制。上传端按 token 校验，
 校验失败直接 `shutdown` 连接。遥测与相机复用同一个 `O431_CAM_TOKEN`。
+
+### MQTT 通道
+
+除相机 WebSocket 外的全部设备数据与指令都走 MQTT（broker 部署与联调见
+[`doc/MQTT通道.md`](doc/MQTT通道.md)）：
+
+| 主题 | 方向 | 负载 | QoS / retain |
+|---|---|---|---|
+| `o431/<dev>/thermal` | 设备 → 后端 | 统一帧 `0x02`（1549 B） | 0 / — |
+| `o431/<dev>/env` | 设备 → 后端 | 统一帧 `0x03`（25 B） | 1 / — |
+| `o431/<dev>/status` | 设备 → 后端 | `{"online":true}` | 1 / retain（LWT 兜底 offline） |
+| `o431/<dev>/ack` | 设备 → 后端 | `{"ack":"ping","ok":true}` | 1 / — |
+| `o431/<dev>/cmd` | 后端 → 设备 | `{"cmd":"reboot"}` | 1 / — |
+
+`<dev>` = WiFi STA MAC 后 3 字节小写 hex。后端把收到的遥测帧照旧通过
+`/api/telemetry/live` 广播给浏览器 —— 前端不需要感知 MQTT。
+broker 配置在 [`O431_backend/deploy/mqtt/`](O431_backend/deploy/mqtt)（开发实例 `0.0.0.0:1884`）。
 
 ### 遥测统一帧格式
 
@@ -196,7 +240,7 @@ cmake --build build -j
 
 ### 设备模拟器
 
-设备侧串口→WiFi 转发尚未接通，联调时用模拟器灌数据：
+设备侧串口→WiFi 已接通（ESP32 走 MQTT）；没有硬件时用模拟器灌数据：
 
 ```bash
 cd O431_backend
@@ -215,6 +259,12 @@ python3 tools/sim_device.py --once          # 只发一帧，快速验证
 | `O431_RECORDINGS_DIR` | `./recordings` | 录像目录 |
 | `O431_CAM_TOKEN` | `o431-cam-token` | 相机 / 遥测上传鉴权 token |
 | `O431_FFMPEG` | `ffmpeg` | ffmpeg 可执行文件路径 |
+| `O431_MQTT_HOST` | `127.0.0.1` | MQTT broker 地址 |
+| `O431_MQTT_PORT` | `1884` | MQTT broker 端口 |
+| `O431_MQTT_USER` / `O431_MQTT_PASS` | 空 | MQTT 认证（空 = 匿名） |
+| `O431_MQTT_PREFIX` | `o431` | 主题前缀 |
+| `O431_MQTT_VIDEO` | `0` | 置 1 时也订阅视频主题（JPEG 走 MQTT） |
+| `O431_MQTT_CLIENT_ID` | `o431-backend` | MQTT client id |
 
 > **部署注意**：`O431_CAM_TOKEN` 出厂默认值仅供联调，实际部署务必用环境变量覆盖。
 
@@ -267,7 +317,8 @@ npm run preview
 | `MjpegPlayer.vue` | MJPEG / WebSocket 帧渲染 |
 | `TaskForm.vue` / `TaskItem.vue` | 任务增删改 |
 
-热成像渲染（Canvas + 调色板 + 与视频按时间戳融合）仍在开发中。
+热成像渲染（Canvas + 调色板 + 与视频按时间戳融合）仍在开发中；后端接口已就绪：
+`/api/thermal/latest` + `/api/telemetry/live`（MQTT 收到的帧也会广播到后者）。
 
 ---
 
@@ -319,7 +370,7 @@ C++17 Zephyr 应用：F407 主控固件，LVGL v9 仪表盘 + 5 路传感器驱�
 业务逻辑全部在线程 / 定时器里。
 
 遥测发送时机：热成像帧在 MLX 采样线程里发（一帧约 34 ms，UI 线程优先级更高不受影响），
-环境帧在 `uiTick` 里发（13 字节，可忽略）。对端不在线时发送失败只丢帧，不影响本机功能。
+环境帧在 `uiTick` 里发（25 字节，可忽略）。对端不在线时发送失败只丢帧，不影响本机功能。
 
 ### 构建
 
@@ -356,7 +407,7 @@ west flash
 - **MQ-2 气体传感器未接入** → 气体卡显示「无数据」；
 - **时钟是开机计时**（`k_uptime`），尚未接 RTC / 网络对时；
 - **板间遥测需要物理接线**：F407 PD5/PD6 ↔ ESP32-CAM GPIO13/14（共地、460800 8N1），
-  没接时遥测通道空转（日志里能看到连接/收发统计），相机推流不受影响；
+  没接时 ESP32 日志显示 `收 0 帧`、后端 `/api/thermal/status` 一直 `hasFrame:false`，相机推流不受影响；
 - **TF 卡 / SDIO 日志**未实现；
 - 曾尝试 **SPI DMA** 与 **LVGL 双缓冲 + flush 线程**，因稳定性 / 内存问题已回退，
   当前为单缓冲同步 flush + 中断刷屏；
@@ -381,11 +432,11 @@ JPEG 帧推给后端。这是架构里「本地设备的唯一 WiFi 出口」那
 - **上传**：WebSocket 长连接推 JPEG 帧（`ws://` 或 `wss://`）。抓帧与发送分为两个
   任务，深度 1 队列丢旧留新，并带自适应码率，避免慢网络下堆积延迟。
 - **相机**：OV2640，QVGA 320×240，硬件 JPEG，`jpeg_quality = 12`。
-- **遥测桥**：UART2（GPIO13 RX / GPIO14 TX，460800 8N1）收 F407 的统一帧，校验后
-  转发到后端的 `/api/telemetry/upload`；遥测通道地址由相机通道地址换路径推导
-  （`/api/camera/upload` → `/api/telemetry/upload`，token 沿用），会话号由网关维护
-  （检测到 F407 时间戳回跳就自增）。独立 WebSocket 连接 + 独立退避，不影响相机帧。
-- **断线重连**：退避 1 / 2 / 4 / 8 / 16 秒循环。
+- **遥测桥**：UART2（GPIO13 RX / GPIO14 TX，460800 8N1）收 F407 的统一帧，切帧 + 补会话号
+  后发布到 MQTT（`<prefix>/<dev>/thermal|env`），主题/参数见 [`doc/MQTT通道.md`](doc/MQTT通道.md)。
+- **指令**：订阅 `<prefix>/<dev>/cmd`（`reboot` / `ping`），回 `<prefix>/<dev>/ack`；
+  LWT 保证掉线时 `status` 变 offline。
+- **断线重连**：相机 WS 退避 1/2/4/8/16 秒；MQTT 由 esp-mqtt 自动重连（3 s）。
 
 ### 构建 / 烧录
 
@@ -405,18 +456,19 @@ ESP32/
 ├── CMakeLists.txt
 ├── sdkconfig.defaults        # 240MHz + PSRAM + TLS / 上行吞吐等配置
 ├── partitions.csv
-├── dependencies.lock         # esp32-camera 2.1.7、esp_jpeg 1.3.1
+├── dependencies.lock         # esp32-camera 2.1.7、esp_jpeg 1.3.1、espressif/mqtt 1.1.0
 ├── components/dns_server/    # captive portal 用的 DNS 重定向
 └── main/
     ├── main.c                # 启动流程 / 相机 / 抓帧与发送任务
     ├── config_store.{c,h}    # 配置的 NVS 持久化（Wi-Fi、后端地址、上电计数）
     ├── prov.{c,h}            # SoftAP + DNS + HTTP 配网服务
     ├── prov_page.html        # 配网页面（EMBED_FILES 嵌进固件）
-    ├── ws_client.{c,h}       # 极简 WebSocket 客户端（ws / wss）
-    └── uart_bridge.{c,h}     # F407 → ESP32 → 后端 的遥测桥
+    ├── ws_client.{c,h}       # 极简 WebSocket 客户端（ws / wss，仅相机）
+    ├── mqtt_uplink.{c,h}     # esp-mqtt：遥测上行 + 指令/回执
+    └── uart_bridge.{c,h}     # UART2 收帧 → MQTT 发布
 ```
 
-默认后端地址定义在 `main/config_store.h` 的 `O431_DEFAULT_WS_URI`，配网时可在网页里覆盖。
+默认地址定义在 `main/config_store.h`：相机 `O431_DEFAULT_WS_URI`、MQTT `O431_DEFAULT_MQTT_HOST/PORT/PREFIX`，配网时可全部覆盖。
 
 > **随 `.gitignore` 排除**：`build/`、`managed_components/`（按
 > `idf_component.yml` 自动下载）、`sdkconfig`（由 `sdkconfig.defaults` 生成）、
@@ -431,7 +483,8 @@ ESP32/
 
 | 模块 | 状态 |
 |---|---|
-| `O431_backend` | 可用：任务 CRUD、视频帧汇聚（HTTP + WebSocket）、录像落盘与转码、热成像 / 环境遥测解码与转发 |
-| `O431_frontend` | 可用：任务管理、相机实时预览与录制控制；热成像渲染进行中 |
+| MQTT broker | 可用：仓库内 mosquitto 配置 + 启动脚本（`0.0.0.0:1884`），端到端已验证 |
+| `O431_backend` | 可用：任务 CRUD、视频帧汇聚（HTTP + WebSocket）、录像落盘与转码、热成像/环境解码与转发、**MQTT 订阅 + 指令下发** |
+| `O431_frontend` | 可用：任务管理、相机实时预览与录制控制；**热成像视图未做**（后端接口已就绪） |
 | `STM32` 固件 | 可用：LVGL 仪表盘（浅色/深色主题、屏内按钮 + KEY1 切换）、ST7789V2 / FT6336 / AP3216C / AHT20 / MLX90642 五路驱动、USART2 板间遥测上行；TF 卡待补 |
-| `ESP32` 推流固件 | 可用：网页配网、WebSocket 推流、自适应码率与断线重连、F407 遥测帧转发 |
+| `ESP32` 固件 | 可用：网页配网（含 MQTT 五项）、相机 WS 推流、MQTT 遥测/指令、F407 帧解析；需实机联调 |
