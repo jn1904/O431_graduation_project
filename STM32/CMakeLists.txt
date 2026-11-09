@@ -11,7 +11,7 @@ target_sources(app PRIVATE src/main.cpp)
 target_include_directories(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../shared/telemetry)
 
 # Hardware drivers.
-add_subdirectory(src/hardware/aht20)
+#（AHT20 不在其中：走上游 sensor 驱动 aosong,dht20，见 prj.conf）
 add_subdirectory(src/hardware/ap3216)
 add_subdirectory(src/hardware/ft6336)
 add_subdirectory(src/hardware/mlx90642)

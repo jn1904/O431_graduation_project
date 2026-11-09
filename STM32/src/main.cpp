@@ -5,18 +5,19 @@
  *   1. 把各外设驱动初始化好，周期性地从传感器读数；
  *   2. 把数据填进 o431::ui::EnvData，交给仪表盘页面（src/ui/dashboard）。
  *
- * 驱动都在 src/hardware/ 下，一芯片一目录：
- *   st7789v2  屏（寄存器级初始化在 devicetree 的 st7789v@0 节点，由 Zephyr
- *             的 st7789v + mipi-dbi 驱动执行；本模块负责点亮/背光/命令直通）
- *   ft6336    触摸（直接读写寄存器，坐标轴映射在驱动里）
- *   ap3216    环境光/接近/红外
- *   aht20     温湿度
- *   mlx90642  32x24 热阵列（一帧 1.5KB，独占一个采样线程）
+ * 驱动分两类：
+ *   自研，src/hardware/ 下一芯片一目录：
+ *     st7789v2  屏（寄存器级初始化在 devicetree 的 st7789v@0 节点，由 Zephyr
+ *               的 st7789v + mipi-dbi 驱动执行；本模块负责点亮/背光/命令直通）
+ *     ft6336    触摸（直接读写寄存器，坐标轴映射在驱动里）
+ *     ap3216    环境光/接近/红外
+ *     mlx90642  32x24 热阵列（一帧 1.5KB，独占一个采样线程）
+ *   上游：AHT20 温湿度走 Zephyr sensor 驱动（compatible aosong,aht20，
+ *         实现 dht20.c），fetch 内含 80ms 转换等待，也独占一个采样线程
  *
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#include <aht20.h>
 #include <ap3216.h>
 #include <dashboard.h>
 #include <ft6336.h>
@@ -27,6 +28,7 @@
 #include <zephyr/device.h>
 #include <zephyr/devicetree.h>
 #include <zephyr/drivers/gpio.h>
+#include <zephyr/drivers/sensor.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 
@@ -45,11 +47,12 @@ LOG_MODULE_REGISTER(o431_app, CONFIG_DISPLAY_LOG_LEVEL);
 namespace {
 
 /* ---------------- 节拍 ---------------- */
-constexpr uint32_t kUiPeriodMs = 500;      /* 仪表盘刷新 */
-constexpr uint32_t kClimatePeriodMs = 250; /* AHT20：触发/读取交替 → 2Hz */
+constexpr uint32_t kUiPeriodMs = 500;             /* 仪表盘刷新 */
+constexpr uint32_t kClimateSamplePeriodMs = 500;  /* AHT20 采样一轮 → 2Hz */
+constexpr uint32_t kClimateConvertMs = 80;        /* 上游 fetch 内固定的转换等待 */
 constexpr uint32_t kMlxSamplePeriodMs = 400;
 constexpr uint32_t kKeyPollMs = 30; /* 板载 KEY1 轮询/消抖 */
-constexpr int kMlxThreadPriority = 5; /* 可抢占，低于主线程 */
+constexpr int kSampleThreadPriority = 5; /* 传感器采样线程：可抢占，低于主线程 */
 
 /* AP3216C 的 ALS 是原始计数，不是 lx；这里用常见近似系数换算（需按实际标定） */
 constexpr float kAlsToLux = 0.35f;
@@ -65,23 +68,27 @@ const struct gpio_dt_spec kStatusLed = GPIO_DT_SPEC_GET(DT_ALIAS(led0), gpios);
 const struct gpio_dt_spec kKey1 = GPIO_DT_SPEC_GET(DT_PATH(zephyr_user), key1_gpios);
 
 o431::ap3216::Driver &g_light = o431::ap3216::defaultSensor();
-o431::aht20::Driver &g_aht = o431::aht20::defaultSensor();
+
+/* AHT20：POST_KERNEL 阶段由上游 dht20 驱动完成上电等待与状态初始化 */
+const struct device *const kAht = DEVICE_DT_GET(DT_NODELABEL(aht20));
 
 /* 板间遥测链路：USART2 -> ESP32-CAM -> 后端 /api/telemetry/upload */
 o431::telemetry::Link &g_tel = o431::telemetry::defaultLink();
 
 bool g_light_ready;
-bool g_aht_ready;
 bool g_tel_ready;
 
-/* AHT20 两拍测量得到的最近一次结果 */
+/* AHT20 采样线程写、UI 线程读，用互斥量保护（与下面热阵列快照同一模式） */
 struct AirSample {
 	float temperature_c = NAN;
 	float humidity_rh = NAN;
 };
 
+K_MUTEX_DEFINE(g_air_lock);
 AirSample g_air;
 bool g_air_valid;
+K_THREAD_STACK_DEFINE(g_climate_stack, 2048);
+struct k_thread g_climate_thread_data;
 
 /* 环境光（近似 lx） */
 float g_light_lx = NAN;
@@ -175,57 +182,55 @@ void initLight()
 
 void initClimate()
 {
-	if (!device_is_ready(g_aht.i2c())) {
-		LOG_ERR("aht20 bus %s is not ready", g_aht.i2c()->name);
+	/* 上游驱动已在 POST_KERNEL 里做完初始化，这里只确认设备就绪 */
+	if (!device_is_ready(kAht)) {
+		LOG_ERR("aht20 device %s not ready, climate data disabled", kAht->name);
 		return;
 	}
 
-	if (g_aht.init() != 0) {
-		LOG_WRN("aht20 init failed");
-		return;
-	}
-
-	g_aht_ready = true;
-	LOG_INF("aht20 ready at 0x%02x on %s", g_aht.address(), g_aht.i2c()->name);
+	LOG_INF("aht20 ready: %s (upstream sensor driver)", kAht->name);
 }
 
-/* ---------------- AHT20 两拍测量 ----------------
- * 转换要 80ms；在 LVGL 回调里 sleep 会卡住界面，所以这一拍发触发命令、
- * 下一拍（250ms 后）再读结果。
+/* ---------------- AHT20 采样线程 ----------------
+ * 上游 sensor_sample_fetch 是一体阻塞实现（发触发 → 睡 80ms 等转换 → 读
+ * 7 字节），在 LVGL 回调里跑会把界面卡住 —— 照 MLX 采样线程的模式单独开
+ * 线程：读数存快照，UI 线程只读快照。
+ * 一轮 = fetch 80ms + 睡 420ms → 有效 2Hz，与原来两拍（250ms × 2）等频。
  */
-void climateTick(lv_timer_t *timer)
+void climateSampleThread(void *, void *, void *)
 {
-	ARG_UNUSED(timer);
-
-	static bool measuring;
-
-	if (!g_aht_ready) {
+	if (!device_is_ready(kAht)) {
+		LOG_ERR("aht20 not ready, climate thread exits");
 		return;
 	}
 
-	if (!measuring) {
-		measuring = (g_aht.trigger() == 0);
-		return;
+	while (true) {
+		sensor_value temp{};
+		sensor_value hum{};
+		int ret = sensor_sample_fetch(kAht); /* 单参版本 = SENSOR_CHAN_ALL */
+
+		if (ret == 0) {
+			ret = sensor_channel_get(kAht, SENSOR_CHAN_AMBIENT_TEMP, &temp);
+		}
+		if (ret == 0) {
+			ret = sensor_channel_get(kAht, SENSOR_CHAN_HUMIDITY, &hum);
+		}
+
+		k_mutex_lock(&g_air_lock, K_FOREVER);
+
+		if (ret == 0) {
+			g_air.temperature_c = static_cast<float>(temp.val1) + temp.val2 / 1.0e6f;
+			g_air.humidity_rh = static_cast<float>(hum.val1) + hum.val2 / 1.0e6f;
+			g_air_valid = true;
+		} else {
+			g_air_valid = false;
+			LOG_WRN_ONCE("aht20 fetch failed (%d)", ret);
+		}
+
+		k_mutex_unlock(&g_air_lock);
+
+		k_msleep(kClimateSamplePeriodMs - kClimateConvertMs);
 	}
-
-	o431::aht20::Sample sample{};
-	int ret = g_aht.read(&sample);
-
-	if (ret == -EBUSY) {
-		return; /* 还在转换，下一拍再读 */
-	}
-
-	measuring = false;
-
-	if (ret != 0) {
-		g_air_valid = false;
-		LOG_WRN_ONCE("aht20 read failed");
-		return;
-	}
-
-	g_air.temperature_c = sample.temperature_c;
-	g_air.humidity_rh = sample.humidity_percent;
-	g_air_valid = true;
 }
 
 /* 读一次环境光，换算成 lx（近似） */
@@ -274,28 +279,37 @@ void uiTick(lv_timer_t *timer)
 
 	sampleLight();
 
+	/* 温湿度快照（采样线程在背后写，这里一次性拷出来） */
+	AirSample air;
+	bool air_valid;
+
+	k_mutex_lock(&g_air_lock, K_FOREVER);
+	air = g_air;
+	air_valid = g_air_valid;
+	k_mutex_unlock(&g_air_lock);
+
 	o431::ui::EnvData data;
 
-	data.temperature_c = g_air_valid ? g_air.temperature_c : NAN;
-	data.humidity_rh = g_air_valid ? g_air.humidity_rh : NAN;
+	data.temperature_c = air_valid ? air.temperature_c : NAN;
+	data.humidity_rh = air_valid ? air.humidity_rh : NAN;
 	data.light_lx = g_light_lx;
 	data.body_c = bodyFromMlx();
 	/* MQ-2 还没接（引脚文档里 PA1/PA2 已预留），先给 NAN，页面显示"无数据" */
 	data.gas_ppm = NAN;
 	data.uptime_s = static_cast<uint32_t>(k_uptime_get() / 1000);
 	/* 在线状态暂用「传感器是否正常」代替，后续接 ESP32-CAM 链路 */
-	data.online = g_air_valid && g_light_ready;
+	data.online = air_valid && g_light_ready;
 
 	o431::ui::updateDashboard(data);
 
 	/* 环境数据帧（12 字节负载，2Hz）：和 UI 刷新同频 */
-	if (g_tel_ready && g_air_valid) {
+	if (g_tel_ready && air_valid) {
 		o431::telemetry::EnvSample env{};
 
 		env.temp_centi = static_cast<int16_t>(
-			g_air.temperature_c * 100.0f + (g_air.temperature_c >= 0.0f ? 0.5f : -0.5f));
+			air.temperature_c * 100.0f + (air.temperature_c >= 0.0f ? 0.5f : -0.5f));
 		env.humidity_centi =
-			static_cast<uint16_t>(g_air.humidity_rh * 100.0f + 0.5f);
+			static_cast<uint16_t>(air.humidity_rh * 100.0f + 0.5f);
 		env.gas_raw = 0; /* MQ-2 还没接 */
 		env.buzzer = 0;
 		env.valid = true;
@@ -401,11 +415,17 @@ auto main() -> int
 
 	/* 热阵列交给独立线程，避免 1.5KB 帧读卡住界面 */
 	k_thread_create(&g_mlx_thread_data, g_mlx_stack, K_THREAD_STACK_SIZEOF(g_mlx_stack),
-			mlxSampleThread, nullptr, nullptr, nullptr, kMlxThreadPriority, 0, K_NO_WAIT);
+			mlxSampleThread, nullptr, nullptr, nullptr, kSampleThreadPriority, 0,
+			K_NO_WAIT);
 	k_thread_name_set(&g_mlx_thread_data, "mlx90642");
 
+	/* 温湿度同理：上游 fetch 阻塞 80ms，不能放 LVGL 定时器里 */
+	k_thread_create(&g_climate_thread_data, g_climate_stack,
+			K_THREAD_STACK_SIZEOF(g_climate_stack), climateSampleThread, nullptr,
+			nullptr, nullptr, kSampleThreadPriority, 0, K_NO_WAIT);
+	k_thread_name_set(&g_climate_thread_data, "aht20");
+
 	lv_timer_create(uiTick, kUiPeriodMs, nullptr);
-	lv_timer_create(climateTick, kClimatePeriodMs, nullptr);
 	lv_timer_create(keyTick, kKeyPollMs, nullptr);
 
 	while (true) {

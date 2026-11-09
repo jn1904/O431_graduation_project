@@ -324,7 +324,8 @@ npm run preview
 
 ## STM32（Zephyr 应用）
 
-C++17 Zephyr 应用：F407 主控固件，LVGL v9 仪表盘 + 5 路传感器驱动，界面按
+C++17 Zephyr 应用：F407 主控固件，LVGL v9 仪表盘 + 4 路自研驱动（AHT20 走
+上游 sensor 驱动），界面按
 [`doc/pic/index.html`](doc/pic/index.html) 的设计稿实现（320×240 横屏）。
 
 ### 驱动一览
@@ -334,8 +335,9 @@ C++17 Zephyr 应用：F407 主控固件，LVGL v9 仪表盘 + 5 路传感器驱�
 | [`src/hardware/st7789v2`](STM32/src/hardware/st7789v2) | SPI1 + TIM10_CH1 | 2.0″ ST7789V2；横屏 320×240（MADCTL `0xA0`）；背光 PWM 10 kHz、低电平点亮 |
 | [`src/hardware/ft6336`](STM32/src/hardware/ft6336) | 软件 I2C + INT | FT6336 触摸，寄存器级读写，坐标映射在驱动内，并创建 LVGL indev |
 | [`src/hardware/ap3216`](STM32/src/hardware/ap3216) | 软件 I2C | AP3216C 环境光 / 接近 / 红外（0x1E） |
-| [`src/hardware/aht20`](STM32/src/hardware/aht20) | I2C1 | AHT20 温湿度（0x38，两拍测量 + CRC-8 校验） |
+| 上游 `sensor/dht20`（无自研目录） | I2C1 | AHT20 温湿度（0x38）：Zephyr sensor API + CRC 校验（`CONFIG_DHT20_CRC`），采样在独立线程（上游 fetch 内含 80 ms 阻塞等待） |
 | [`src/hardware/mlx90642`](STM32/src/hardware/mlx90642) | I2C1 | MLX90642 32×24 热阵列（0x66；SA 接地时 0x33），16 位块读，独立采样线程 |
+| 上游 `led_strip`（无自研目录） | SPI2（PB15 → DIN，PB13 测试点） | WS2812 灯带：`worldsemi,ws2812-spi`，编码/接线见 overlay `&spi2` 注释；控制台 `led_strip fill ws2812@0 ff0000 8` 联调 |
 | [`src/ui`](STM32/src/ui) | — | 仪表盘页面 + 子集中文字体 |
 | [`src/telemetry`](STM32/src/telemetry) | USART2（PD5/PD6） | 板间遥测：热成像帧在 MLX 线程发、环境帧在 uiTick 发 |
 
@@ -361,10 +363,10 @@ C++17 Zephyr 应用：F407 主控固件，LVGL v9 仪表盘 + 5 路传感器驱�
 |---|---|---|---|
 | LVGL 主循环 | `while` + `k_msleep(10)` | 10 ms | 所有 LVGL 调用都在主线程（LVGL 非线程安全） |
 | `uiTick` | LVGL timer | 500 ms | 读光感、组数据、刷新仪表盘、心跳 LED |
-| `climateTick` | LVGL timer | 250 ms | AHT20 两拍（触发 / 读交替，不阻塞） |
 | `keyTick` | LVGL timer | 30 ms | KEY1 轮询 + 消抖 |
 | `themeTimerCb` | LVGL timer | 30 ms | 消费主题切换请求 |
 | MLX 采样 | 独立线程（prio 5，3 KB 栈） | ~400 ms | 读 1.5 KB 帧、算统计、互斥量快照 |
+| AHT20 采样 | 独立线程（prio 5，2 KB 栈） | 500 ms 一轮（含 80 ms 转换等待） | 上游 `sensor_sample_fetch` → 互斥量快照（fetch 是阻塞实现，不能进 LVGL 回调） |
 
 应用层是「**单线程 LVGL + 定时轮询**」：中断只做搬运（SPI 刷屏、硬件 I2C 传输），
 业务逻辑全部在线程 / 定时器里。
@@ -486,5 +488,5 @@ ESP32/
 | MQTT broker | 可用：仓库内 mosquitto 配置 + 启动脚本（`0.0.0.0:1884`），端到端已验证 |
 | `O431_backend` | 可用：任务 CRUD、视频帧汇聚（HTTP + WebSocket）、录像落盘与转码、热成像/环境解码与转发、**MQTT 订阅 + 指令下发** |
 | `O431_frontend` | 可用：任务管理、相机实时预览与录制控制；**热成像视图未做**（后端接口已就绪） |
-| `STM32` 固件 | 可用：LVGL 仪表盘（浅色/深色主题、屏内按钮 + KEY1 切换）、ST7789V2 / FT6336 / AP3216C / AHT20 / MLX90642 五路驱动、USART2 板间遥测上行；TF 卡待补 |
+| `STM32` 固件 | 可用：LVGL 仪表盘（浅色/深色主题、屏内按钮 + KEY1 切换）、ST7789V2 / FT6336 / AP3216C / MLX90642 四路自研 + AHT20（上游 sensor）、WS2812 灯带（上游 `led_strip`，shell 可测）、USART2 板间遥测上行；TF 卡待补 |
 | `ESP32` 固件 | 可用：网页配网（含 MQTT 五项）、相机 WS 推流、MQTT 遥测/指令、F407 帧解析；需实机联调 |

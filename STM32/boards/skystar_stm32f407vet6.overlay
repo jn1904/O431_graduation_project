@@ -17,6 +17,7 @@
 
 #include <zephyr/dt-bindings/display/panel.h>
 #include <zephyr/dt-bindings/gpio/gpio.h>
+#include <zephyr/dt-bindings/led/led.h>
 #include <zephyr/dt-bindings/mipi_dbi/mipi_dbi.h>
 #include <zephyr/dt-bindings/pwm/pwm.h>
 
@@ -176,6 +177,54 @@
 	 * 别在没验证的情况下开。
 	 */
 	status = "okay";
+};
+
+/*
+ * WS2812 灯带：SPI2 的 MOSI 作单线数据，用上游 led_strip 驱动
+ * （worldsemi,ws2812-spi，实现在 Zephyr drivers/led_strip/ws2812_spi.c）。
+ *
+ * 接线（P1 排针，引脚表 v3.2 里这两脚原标空闲）：
+ *   PB15（P1-27，SPI2_MOSI）→ WS2812 DIN，外加共地（灯带唯一必须的信号线）
+ *   PB13（P1-25，SPI2_SCK） → 不接灯带，留作逻辑分析仪测试点
+ *   （WS2812 单线自时钟，只按 DIN 电平解码，SCK 与片选都不参与。）
+ * 5V 灯带由灯带自己的 5V 供电，数据是 3.3V 电平：多数灯带直接能认，
+ * 不稳时在 DIN 串 330Ω 或加上拉/电平转换，驱动侧不做电平处理。
+ *
+ * 编码与时序（决定 spi-max-frequency / bits-per-symbol / 两个 frame 值）：
+ *   WS2812 每个数据位 1.25µs（±600ns）：'1' 高电平 550~850ns，'0' 高电平 200~500ns。
+ *   F407 的 SPI2 挂 APB1 = 42MHz，分频只有 2 的幂，驱动取「≤ 请求值的最大档」
+ *   （spi_stm32.c 的 br 循环），请求 5250000 正好命中 42/8 = 5.25MHz。
+ *   每个数据位用 6 个 SPI bit 表示：周期 = 6/5.25MHz = 1.143µs ✓（1.25µs±600ns 内）
+ *     '1' = 0b111000：T1H = 3bit = 571ns ✓，T1L = 3bit = 571ns ✓（450~750）
+ *     '0' = 0b110000：T0H = 2bit = 381ns ✓，T0L = 4bit = 762ns ✓（650~950）
+ *   常规的 8bit/位编码在 5.25MHz 下凑不出合法 '0'（2H+6L 的 T0L = 1143ns 超 950ns），
+ *   所以 bits-per-symbol = 6，走驱动的通用打包路径（非 8bit 快速路径）。
+ *
+ * 故意不开 DMA：spi1 已实测 F407 开 SPI DMA 后屏初始化失败（见上）；本 spi2 的
+ * DT 也从未声明 dmas，走轮询路径，帧内字节间隔远小于 50µs 的复位门限，不丢码。
+ *
+ * reset-delay = 280µs：经典 WS2812 约 50µs 即锁存，但 WS2812B-V5/2020 这类要
+ * 280µs 才认复位；对老型号多等无副作用（锁存后继续拉低只是空等）。
+ */
+&spi2 {
+	pinctrl-0 = <&spi2_sck_pb13 &spi2_mosi_pb15>;
+	pinctrl-names = "default";
+	/* 没有 cs-gpios：单线协议不需要片选 */
+	status = "okay";
+
+	led_strip: ws2812@0 {
+		compatible = "worldsemi,ws2812-spi";
+		reg = <0>;
+		spi-max-frequency = <5250000>;   /* APB1 42MHz / 8 = 5.25MHz，见上 */
+		bits-per-symbol = <6>;
+		spi-one-frame = <0x38>;          /* 0b111000 */
+		spi-zero-frame = <0x30>;         /* 0b110000 */
+		/* 载板 v1 是单颗 WS2812B；外接灯带时按实际灯珠数改 */
+		chain-length = <1>;
+		/* WS2812 线上顺序是 GRB */
+		color-mapping = <LED_COLOR_ID_GREEN LED_COLOR_ID_RED LED_COLOR_ID_BLUE>;
+		reset-delay = <280>;
+	};
 };
 
 /*
