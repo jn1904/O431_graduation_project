@@ -5,8 +5,9 @@ import vue from '@vitejs/plugin-vue'
 import vueJsx from '@vitejs/plugin-vue-jsx'
 import vueDevTools from 'vite-plugin-vue-devtools'
 
-// 后端（Drogon）地址，dev / preview 时把 /api 代理过去，避免跨域
-const backend = 'http://127.0.0.1:5555'
+// 后端（Drogon）地址，dev / preview 时把 /api 代理过去，避免跨域。
+// 用 O431_BACKEND 覆盖（边缘服务器部署，或本机 loopback 不可用时）。
+const backend = process.env.O431_BACKEND ?? 'http://127.0.0.1:5555'
 
 const proxy = {
   '/api': {
