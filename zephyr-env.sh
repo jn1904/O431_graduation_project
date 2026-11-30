@@ -23,8 +23,8 @@ _script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)
 _zephyr_base="${ZEPHYR_BASE:-}"
 if [[ -z "$_zephyr_base" || ! -d "$_zephyr_base" ]]; then
     for _candidate in \
-        "$HOME/zephyrproject/zephyr" \
-        "$HOME/zephyr/zephyr" \
+        "$HOME/sources/zephyrproject/zephyr" \
+        "$HOME/sources/zephyr/zephyr" \
         "$_script_dir/../zephyr"; do
         if [[ -d "$_candidate" ]]; then
             _zephyr_base="$_candidate"
@@ -55,7 +55,7 @@ fi
 if [[ -z "$_west_bin" ]]; then
     for _candidate in \
         "$_zephyr_topdir/.zephyr/bin/west" \
-        "$HOME/zephyrproject/.zephyr/bin/west"; do
+        "$HOME/sources/zephyrproject/.zephyr/bin/west"; do
         if [[ -x "$_candidate" ]]; then
             _west_bin="$_candidate"
             break
@@ -187,4 +187,4 @@ unset _script_dir _zephyr_base _zephyr_topdir _west_bin _west_dir _candidate _ze
 # 5. source zephyr的虚拟环境
 # ---------------------------------------------------------------------------
 
-source ~/zephyrproject/.zephyr/bin/activate
+source ~/sources/zephyrproject/.zephyr/bin/activate
