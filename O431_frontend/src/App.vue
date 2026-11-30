@@ -1,269 +1,264 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
-import CameraPage from './components/CameraPage.vue'
-import TaskForm from './components/TaskForm.vue'
-import TaskItem from './components/TaskItem.vue'
-import { api } from './api'
-import type { Filter, NewTask, Task } from './types'
+import AppIcon from './components/AppIcon.vue'
+import EventsView from './views/EventsView.vue'
+import MonitorView from './views/MonitorView.vue'
+import RecordingsView from './views/RecordingsView.vue'
+import SettingsView from './views/SettingsView.vue'
+import { refreshNow, startMonitor, stopMonitor, store, toggleTheme } from './store'
 
-const tasks = ref<Task[]>([])
-const loading = ref(false)
-const submitting = ref(false)
-const error = ref('')
-const filter = ref<Filter>('all')
-const view = ref<'tasks' | 'camera'>('tasks')
+type ViewKey = 'monitor' | 'recordings' | 'events' | 'settings'
 
-const filters: { key: Filter; label: string }[] = [
-  { key: 'all', label: '全部' },
-  { key: 'active', label: '未完成' },
-  { key: 'done', label: '已完成' },
+const view = ref<ViewKey>('monitor')
+const now = ref(new Date())
+
+const navItems: { key: ViewKey; label: string; icon: 'monitor' | 'film' | 'bell' }[] = [
+  { key: 'monitor', label: '实时监控', icon: 'monitor' },
+  { key: 'recordings', label: '录像回放', icon: 'film' },
+  { key: 'events', label: '事件日志', icon: 'bell' },
 ]
 
-const visibleTasks = computed(() => {
-  if (filter.value === 'active') return tasks.value.filter((t) => !t.done)
-  if (filter.value === 'done') return tasks.value.filter((t) => t.done)
-  return tasks.value
+const titles: Record<ViewKey, string> = {
+  monitor: '实时监控',
+  recordings: '录像回放',
+  events: '事件日志',
+  settings: '设置',
+}
+
+const clock = computed(() => now.value.toLocaleTimeString('zh-CN', { hour12: false }))
+const today = computed(() => now.value.toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' }))
+const themeIcon = computed(() => (store.theme === 'dark' ? 'moon' : 'sun'))
+
+let timer: number | undefined
+
+function toggleFullscreen() {
+  if (document.fullscreenElement) {
+    void document.exitFullscreen()
+  } else {
+    void document.documentElement.requestFullscreen()
+  }
+}
+
+onMounted(() => {
+  startMonitor()
+  timer = window.setInterval(() => {
+    now.value = new Date()
+  }, 1000)
 })
 
-const stats = computed(() => {
-  const done = tasks.value.filter((t) => t.done).length
-  return { total: tasks.value.length, done, active: tasks.value.length - done }
+onBeforeUnmount(() => {
+  stopMonitor()
+  if (timer) window.clearInterval(timer)
 })
-
-function describe(e: unknown): string {
-  return e instanceof Error ? e.message : String(e)
-}
-
-async function load() {
-  loading.value = true
-  error.value = ''
-  try {
-    tasks.value = await api.list()
-  } catch (e) {
-    error.value = describe(e)
-  } finally {
-    loading.value = false
-  }
-}
-
-async function addTask(payload: NewTask) {
-  submitting.value = true
-  error.value = ''
-  try {
-    await api.create(payload.title, payload.description)
-    await load()
-  } catch (e) {
-    error.value = describe(e)
-  } finally {
-    submitting.value = false
-  }
-}
-
-async function toggleTask(task: Task) {
-  error.value = ''
-  try {
-    await api.update({ ...task, done: !task.done })
-    await load()
-  } catch (e) {
-    error.value = describe(e)
-  }
-}
-
-async function saveTask(task: Task) {
-  error.value = ''
-  try {
-    await api.update(task)
-    await load()
-  } catch (e) {
-    error.value = describe(e)
-  }
-}
-
-async function removeTask(task: Task) {
-  if (!window.confirm(`确定删除「${task.title}」吗？`)) {
-    return
-  }
-  error.value = ''
-  try {
-    await api.remove(task.id)
-    await load()
-  } catch (e) {
-    error.value = describe(e)
-  }
-}
-
-onMounted(load)
 </script>
 
 <template>
-  <div class="app">
-    <nav class="app-nav">
-      <button :class="{ active: view === 'tasks' }" @click="view = 'tasks'">
-        任务管理
-      </button>
-      <button :class="{ active: view === 'camera' }" @click="view = 'camera'">
-        摄像头监控
-      </button>
-    </nav>
-
-    <main v-if="view === 'tasks'" class="page">
-    <header class="head">
-      <div>
-        <h1>O431 任务管理</h1>
-        <p class="sub">Vue 3 + Vite &rarr; Drogon + SQLite（REST CRUD）</p>
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="logo">O431</span>
+        <span class="brand-sub">生命体征监测</span>
       </div>
-      <button class="ghost" :disabled="loading" @click="load">
-        {{ loading ? '刷新中...' : '刷新' }}
-      </button>
-    </header>
 
-    <section class="stats">
-      <div class="stat"><span class="num">{{ stats.total }}</span><span>总计</span></div>
-      <div class="stat"><span class="num">{{ stats.active }}</span><span>未完成</span></div>
-      <div class="stat"><span class="num">{{ stats.done }}</span><span>已完成</span></div>
-    </section>
+      <nav class="nav">
+        <button
+          v-for="item in navItems"
+          :key="item.key"
+          class="nav-item"
+          :class="{ active: view === item.key }"
+          @click="view = item.key"
+        >
+          <AppIcon :name="item.icon" />
+          <span>{{ item.label }}</span>
+        </button>
+      </nav>
 
-    <TaskForm :submitting="submitting" @submit="addTask" />
+      <div class="bottom">
+        <div class="toolbar">
+          <button class="tool-btn" title="刷新状态" @click="refreshNow">
+            <AppIcon name="refresh" />
+          </button>
+          <button
+            class="tool-btn"
+            :title="store.theme === 'dark' ? '切换浅色' : '切换深色'"
+            @click="toggleTheme"
+          >
+            <AppIcon :name="themeIcon" />
+          </button>
+          <button class="tool-btn" title="全屏" @click="toggleFullscreen">
+            <AppIcon name="fullscreen" />
+          </button>
+        </div>
 
-    <p v-if="error" class="banner error">出错了：{{ error }}</p>
+        <button class="nav-item settings-row" :class="{ active: view === 'settings' }" @click="view = 'settings'">
+          <AppIcon name="settings" />
+          <span>设置</span>
+        </button>
+      </div>
+    </aside>
 
-    <nav class="tabs">
-      <button
-        v-for="item in filters"
-        :key="item.key"
-        class="tab"
-        :class="{ active: filter === item.key }"
-        @click="filter = item.key"
-      >
-        {{ item.label }}
-      </button>
-    </nav>
+    <div class="main">
+      <header class="main-head">
+        <h1>{{ titles[view] }}</h1>
+        <div class="clock">
+          <span class="date">{{ today }}</span>
+          <span>{{ clock }}</span>
+        </div>
+      </header>
 
-    <p v-if="loading && tasks.length === 0" class="hint">加载中...</p>
-    <p v-else-if="visibleTasks.length === 0" class="hint">这里还没有任务。</p>
-
-    <ul v-else class="list">
-      <TaskItem
-        v-for="task in visibleTasks"
-        :key="task.id"
-        :task="task"
-        @toggle="toggleTask"
-        @update="saveTask"
-        @remove="removeTask"
-      />
-    </ul>
-    </main>
-    <CameraPage v-else />
+      <main class="main-body">
+        <MonitorView v-if="view === 'monitor'" />
+        <RecordingsView v-else-if="view === 'recordings'" />
+        <EventsView v-else-if="view === 'events'" />
+        <SettingsView v-else />
+      </main>
+    </div>
   </div>
 </template>
 
 <style scoped>
-.app {
+.shell {
+  display: grid;
+  grid-template-columns: 212px minmax(0, 1fr);
+  height: 100vh;
+}
+
+.sidebar {
   display: flex;
   flex-direction: column;
-  gap: 1rem;
+  min-height: 0;
+  border-right: 1px solid var(--color-border);
+  background: var(--color-background-soft);
 }
 
-.app-nav {
+.brand {
   display: flex;
-  gap: 0.4rem;
-  border-bottom: 1px solid var(--color-border);
-  padding-bottom: 0.6rem;
+  align-items: baseline;
+  gap: 0.45rem;
+  padding: 0.95rem 0.9rem 0.6rem;
 }
 
-.app-nav button {
+.logo {
+  font-size: 1.15rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: hsla(160, 100%, 34%, 1);
+}
+
+.brand-sub {
+  font-size: 0.76rem;
+  opacity: 0.55;
+}
+
+.nav {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0.35rem 0.5rem;
+}
+
+.nav-item {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  width: 100%;
+  padding: 0.52rem 0.6rem;
+  border: 1px solid transparent;
+  border-radius: 8px;
   background: transparent;
   color: var(--color-text);
-  border-color: var(--color-border);
+  font-size: 0.88rem;
+  text-align: left;
 }
 
-.app-nav button.active {
-  background: hsla(160, 100%, 32%, 1);
-  color: #fff;
-  border-color: transparent;
+.nav-item:hover:not(:disabled) {
+  background: var(--color-background-mute);
 }
 
-.page {
+.nav-item.active {
+  background: rgba(46, 204, 113, 0.14);
+  color: var(--color-heading);
+  font-weight: 600;
+}
+
+.bottom {
+  border-top: 1px solid var(--color-border);
+  padding: 0.5rem 0.5rem 0.6rem;
   display: flex;
   flex-direction: column;
-  gap: 1rem;
+  gap: 0.35rem;
 }
 
-.head {
+.toolbar {
+  display: flex;
+  gap: 0.15rem;
+  padding: 0 0.15rem;
+}
+
+.tool-btn {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--color-text);
+}
+
+.tool-btn:hover:not(:disabled) {
+  background: var(--color-background-mute);
+}
+
+.settings-row {
+  width: 100%;
+}
+
+.main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.main-head {
+  height: 52px;
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
+  padding: 0 1rem;
+  border-bottom: 1px solid var(--color-border);
 }
 
-h1 {
+.main-head h1 {
   margin: 0;
-  font-size: 1.6rem;
+  font-size: 1.02rem;
+  font-weight: 600;
   color: var(--color-heading);
 }
 
-.sub {
-  margin: 0.25rem 0 0;
-  font-size: 0.9rem;
-  opacity: 0.65;
-}
-
-.stats {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 0.75rem;
-}
-
-.stat {
+.clock {
   display: flex;
-  flex-direction: column;
-  align-items: center;
-  padding: 0.75rem;
-  border: 1px solid var(--color-border);
-  border-radius: 10px;
-  background: var(--color-background-soft);
-}
-
-.num {
-  font-size: 1.5rem;
-  font-weight: 700;
-}
-
-.stat span:last-child {
-  font-size: 0.8rem;
-  opacity: 0.65;
-}
-
-.tabs {
-  display: flex;
-  gap: 0.4rem;
-}
-
-.banner {
-  margin: 0;
-  padding: 0.6rem 0.9rem;
-  border-radius: 8px;
-  font-size: 0.9rem;
-}
-
-.banner.error {
-  background: rgba(224, 83, 83, 0.12);
-  color: #e05353;
-}
-
-.hint {
-  opacity: 0.6;
-  text-align: center;
-  padding: 1.5rem 0;
-}
-
-.list {
-  display: flex;
-  flex-direction: column;
   gap: 0.6rem;
-  list-style: none;
-  margin: 0;
-  padding: 0;
+  font-variant-numeric: tabular-nums;
+  font-size: 0.88rem;
+}
+
+.date {
+  opacity: 0.5;
+}
+
+.main-body {
+  flex: 1;
+  min-height: 0;
+  padding: 0.8rem;
+  overflow: auto;
 }
 </style>
