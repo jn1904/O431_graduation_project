@@ -12,6 +12,8 @@
  *     ft6336    触摸（直接读写寄存器，坐标轴映射在驱动里）
  *     ap3216    环境光/接近/红外
  *     mlx90642  32x24 热阵列（一帧 1.5KB，独占一个采样线程）
+ *     gas       MQ-5 可燃气体（PA1 ADC，ppm 为未标定的估算值）
+ *     buzzer    有源蜂鸣器（PD12，高电平经 AO3400A 导通）
  *   上游：AHT20 温湿度走 Zephyr sensor 驱动（compatible aosong,aht20，
  *         实现 dht20.c），fetch 内含 80ms 转换等待，也独占一个采样线程
  *
@@ -19,9 +21,11 @@
  */
 
 #include <ap3216.h>
+#include <buzzer.h>
 #include <dashboard.h>
 #include <ft6336.h>
 #include <mlx90642.h>
+#include <mq5.h>
 #include <st7789.h>
 #include <telemetry.h>
 
@@ -47,12 +51,23 @@ LOG_MODULE_REGISTER(o431_app, CONFIG_DISPLAY_LOG_LEVEL);
 namespace {
 
 /* ---------------- 节拍 ---------------- */
-constexpr uint32_t kUiPeriodMs = 500;             /* 仪表盘刷新 */
+constexpr uint32_t kUiPeriodMs = 500;             /* 仪表盘刷新（气体采样同频） */
 constexpr uint32_t kClimateSamplePeriodMs = 500;  /* AHT20 采样一轮 → 2Hz */
 constexpr uint32_t kClimateConvertMs = 80;        /* 上游 fetch 内固定的转换等待 */
 constexpr uint32_t kMlxSamplePeriodMs = 400;
 constexpr uint32_t kKeyPollMs = 30; /* 板载 KEY1 轮询/消抖 */
 constexpr int kSampleThreadPriority = 5; /* 传感器采样线程：可抢占，低于主线程 */
+
+/*
+ * 气体报警阈值（ppm）：与 src/ui/dashboard.cpp 的 updateGas() 保持一致 ——
+ * < 50 安全、50~200 预警、≥ 200 报警。
+ * 注意 ppm 是未标定的估算值（见 src/hardware/gas/mq5.h），实机标定后
+ * 这两个阈值应随之复核。
+ */
+constexpr float kGasWarnPpm = 50.0f;
+constexpr float kGasAlarmPpm = 200.0f;
+/* 预警时的断续鸣叫：亮/停各 500ms（UI 节拍就是 500ms，取整拍） */
+constexpr uint32_t kGasWarnBeepHalfMs = 500;
 
 /* AP3216C 的 ALS 是原始计数，不是 lx；这里用常见近似系数换算（需按实际标定） */
 constexpr float kAlsToLux = 0.35f;
@@ -68,6 +83,8 @@ const struct gpio_dt_spec kStatusLed = GPIO_DT_SPEC_GET(DT_ALIAS(led0), gpios);
 const struct gpio_dt_spec kKey1 = GPIO_DT_SPEC_GET(DT_PATH(zephyr_user), key1_gpios);
 
 o431::ap3216::Driver &g_light = o431::ap3216::defaultSensor();
+o431::mq5::Gas &g_gas = o431::mq5::defaultGas();
+o431::buzzer::Buzzer &g_buzzer = o431::buzzer::defaultBuzzer();
 
 /* AHT20：POST_KERNEL 阶段由上游 dht20 驱动完成上电等待与状态初始化 */
 const struct device *const kAht = DEVICE_DT_GET(DT_NODELABEL(aht20));
@@ -76,7 +93,12 @@ const struct device *const kAht = DEVICE_DT_GET(DT_NODELABEL(aht20));
 o431::telemetry::Link &g_tel = o431::telemetry::defaultLink();
 
 bool g_light_ready;
+bool g_gas_ready;
+bool g_buzzer_ready;
 bool g_tel_ready;
+
+/* 气体最近一次采样（只在 uiTick 里读写，不需要加锁） */
+o431::mq5::Sample g_gas_sample;
 
 /* AHT20 采样线程写、UI 线程读，用互斥量保护（与下面热阵列快照同一模式） */
 struct AirSample {
@@ -154,8 +176,11 @@ void mlxSampleThread(void *, void *, void *)
 		/* 板间遥测：整帧 32x24（1549 字节）发给 ESP32-CAM。
 		 * 在采样线程里发，阻塞 34ms 也不影响 UI（UI 在更高优先级线程）。 */
 		if (g_tel_ready) {
-			(void)g_tel.sendThermal(g_mlx_frame,
-						static_cast<uint32_t>(k_uptime_get()));
+			const int tx = g_tel.sendThermal(g_mlx_frame,
+							static_cast<uint32_t>(k_uptime_get()));
+			if (tx != 0) {
+				LOG_WRN_ONCE("thermal tx failed (%d)", tx);
+			}
 		}
 
 		k_msleep(kMlxSamplePeriodMs);
@@ -189,6 +214,27 @@ void initClimate()
 	}
 
 	LOG_INF("aht20 ready: %s (upstream sensor driver)", kAht->name);
+}
+
+void initGas()
+{
+	if (g_gas.init() != 0) {
+		LOG_WRN("mq5 gas sensor unavailable");
+		return;
+	}
+
+	g_gas_ready = true;
+	LOG_INF("mq5 ready (PA1 / ADC1_IN1)");
+}
+
+void initBuzzer()
+{
+	if (g_buzzer.init() != 0) {
+		LOG_WRN("buzzer unavailable, gas alarm will be silent");
+		return;
+	}
+
+	g_buzzer_ready = true;
 }
 
 /* ---------------- AHT20 采样线程 ----------------
@@ -252,6 +298,19 @@ void sampleLight()
 	g_light_lx = static_cast<float>(sample.als) * kAlsToLux;
 }
 
+/* 采一次 MQ-5（ADC 单次转换，几十 µs，放 uiTick 里没问题） */
+void sampleGas()
+{
+	if (!g_gas_ready) {
+		return;
+	}
+
+	o431::mq5::Sample sample{};
+
+	(void)g_gas.read(&sample); /* 失败时 sample.valid = false */
+	g_gas_sample = sample;
+}
+
 /* 把热阵列快照换算成「初检体温」：取最热像素，超范围视为画面内没有目标 */
 float bodyFromMlx()
 {
@@ -278,6 +337,7 @@ void uiTick(lv_timer_t *timer)
 	ARG_UNUSED(timer);
 
 	sampleLight();
+	sampleGas();
 
 	/* 温湿度快照（采样线程在背后写，这里一次性拷出来） */
 	AirSample air;
@@ -288,14 +348,35 @@ void uiTick(lv_timer_t *timer)
 	air_valid = g_air_valid;
 	k_mutex_unlock(&g_air_lock);
 
+	const bool gas_valid = g_gas_ready && g_gas_sample.valid;
+	const float gas_ppm = gas_valid ? g_gas_sample.ppm : NAN;
+
+	/*
+	 * 气体报警联动（阈值与 dashboard.cpp updateGas() 一致）：
+	 *   ≥ 200 ppm 连续鸣；50~200 ppm 断续鸣（500ms 响 / 500ms 停）；否则静音。
+	 * 断网也照常报警 —— 蜂鸣器在本地，不依赖 ESP32-CAM。
+	 */
+	bool buzzer_on = false;
+
+	if (gas_valid) {
+		if (gas_ppm >= kGasAlarmPpm) {
+			buzzer_on = true;
+		} else if (gas_ppm >= kGasWarnPpm) {
+			buzzer_on = ((k_uptime_get() / kGasWarnBeepHalfMs) % 2) == 0;
+		}
+	}
+
+	if (g_buzzer_ready) {
+		g_buzzer.set(buzzer_on);
+	}
+
 	o431::ui::EnvData data;
 
 	data.temperature_c = air_valid ? air.temperature_c : NAN;
 	data.humidity_rh = air_valid ? air.humidity_rh : NAN;
 	data.light_lx = g_light_lx;
 	data.body_c = bodyFromMlx();
-	/* MQ-2 还没接（引脚文档里 PA1/PA2 已预留），先给 NAN，页面显示"无数据" */
-	data.gas_ppm = NAN;
+	data.gas_ppm = gas_ppm;
 	data.uptime_s = static_cast<uint32_t>(k_uptime_get() / 1000);
 	/* 在线状态暂用「传感器是否正常」代替，后续接 ESP32-CAM 链路 */
 	data.online = air_valid && g_light_ready;
@@ -310,10 +391,13 @@ void uiTick(lv_timer_t *timer)
 			air.temperature_c * 100.0f + (air.temperature_c >= 0.0f ? 0.5f : -0.5f));
 		env.humidity_centi =
 			static_cast<uint16_t>(air.humidity_rh * 100.0f + 0.5f);
-		env.gas_raw = 0; /* MQ-2 还没接 */
-		env.buzzer = 0;
+		env.gas_raw = gas_valid ? g_gas_sample.raw : 0;
+		env.buzzer = buzzer_on ? 1 : 0;
 		env.valid = true;
-		(void)g_tel.sendEnv(env, static_cast<uint32_t>(k_uptime_get()));
+		const int tx = g_tel.sendEnv(env, static_cast<uint32_t>(k_uptime_get()));
+		if (tx != 0) {
+			LOG_WRN_ONCE("env tx failed (%d)", tx);
+		}
 	}
 
 	if (gpio_is_ready_dt(&kStatusLed)) {
@@ -369,9 +453,11 @@ auto main() -> int
 		LOG_WRN("cannot create LVGL pointer input device");
 	}
 
-	/* 环境光 + 温湿度 */
+	/* 环境光 + 温湿度 + 气体 + 蜂鸣器 */
 	initLight();
 	initClimate();
+	initGas();
+	initBuzzer();
 
 	/* 板间遥测：对端（ESP32-CAM）不在线也只是发不出去，不影响本机功能 */
 	if (g_tel.init() == 0) {

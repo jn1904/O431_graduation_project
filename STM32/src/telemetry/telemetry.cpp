@@ -8,6 +8,9 @@
 #include <zephyr/kernel.h>
 #include <zephyr/drivers/uart.h>
 #include <zephyr/logging/log.h>
+#ifdef CONFIG_SHELL
+#include <zephyr/shell/shell.h>
+#endif
 
 LOG_MODULE_REGISTER(o431_telemetry, CONFIG_DISPLAY_LOG_LEVEL);
 
@@ -28,18 +31,16 @@ int Link::init()
 	return 0;
 }
 
+/*
+ * 阻塞发送：uart_poll_out 逐字节推 FIFO。
+ * 不用 uart_tx()——那是异步 API（需要 CONFIG_UART_ASYNC_API），本工程没开；
+ * 460800 下一帧 1549 字节约 27ms，热成像帧在采样线程里发、环境帧 25 字节约 0.5ms，
+ * 都可以接受。
+ */
 int Link::writeFrame(size_t len)
 {
-	size_t off = 0;
-
-	while (off < len) {
-		/* uart_tx 的 timeout 参数是毫秒（int32_t），不是 k_timeout_t */
-		int n = uart_tx(uart_, tx_ + off, len - off, 200);
-
-		if (n <= 0) {
-			return -EIO;
-		}
-		off += (size_t)n;
+	for (size_t i = 0; i < len; ++i) {
+		uart_poll_out(uart_, tx_[i]);
 	}
 
 	return 0;
@@ -101,3 +102,38 @@ Link &defaultLink()
 }
 
 } /* namespace o431::telemetry */
+
+#ifdef CONFIG_SHELL
+/*
+ * 串口链路自检：不依赖任何传感器，直接经 USART2 发一帧环境数据。
+ * 用法（USART1 控制台）：tel_test
+ *   ESP32 侧 "遥测: 收 N 帧" 增长 -> UART 物理链路正常，问题在传感器；
+ *   仍为 0 -> 查 JP1/JP2 跳线、PD5->GPIO13 接线、共地、波特率。
+ */
+static int cmd_tel_test(const struct shell *sh, size_t argc, char **argv)
+{
+	ARG_UNUSED(argc);
+	ARG_UNUSED(argv);
+
+	o431::telemetry::EnvSample env{};
+
+	env.temp_centi = 2350;
+	env.humidity_centi = 5512;
+	env.gas_raw = 1000;
+	env.buzzer = 0;
+	env.valid = true;
+
+	const int ret = o431::telemetry::defaultLink().sendEnv(
+		env, static_cast<uint32_t>(k_uptime_get()));
+
+	if (ret == 0) {
+		shell_print(sh, "test env frame sent over USART2 (25 bytes)");
+		return 0;
+	}
+
+	shell_error(sh, "sendEnv failed: %d", ret);
+	return ret;
+}
+
+SHELL_CMD_REGISTER(tel_test, NULL, "Send one test env frame over USART2", cmd_tel_test);
+#endif /* CONFIG_SHELL */

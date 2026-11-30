@@ -15,6 +15,7 @@
  *   SCL = PD10, SDA = PE13, 地址 = 0x1E
  */
 
+#include <zephyr/dt-bindings/adc/adc.h>
 #include <zephyr/dt-bindings/display/panel.h>
 #include <zephyr/dt-bindings/gpio/gpio.h>
 #include <zephyr/dt-bindings/led/led.h>
@@ -29,6 +30,10 @@
 	 */
 	zephyr,user {
 		key1-gpios = <&gpioa 0 (GPIO_PULL_UP | GPIO_ACTIVE_LOW)>;
+		/* MQ-5 可燃气体：载板 R7/R8 分压后的模拟量 → PA1 = ADC1_IN1 */
+		io-channels = <&adc1 1>;
+		/* 有源蜂鸣器：PD12 → R9 100Ω → AO3400A 栅极，高电平响 */
+		buzzer-gpios = <&gpiod 12 GPIO_ACTIVE_HIGH>;
 	};
 
 	chosen {
@@ -291,5 +296,39 @@
 		status = "okay";
 		pinctrl-0 = <&tim10_ch1_pb8>;
 		pinctrl-names = "default";
+	};
+};
+
+/*
+ * MQ-5 可燃气体传感器：模拟量走 PA1 = ADC1_IN1（载板 SCH-06）。
+ *
+ * 信号已由载板 R7/R8 = 10k/20k 分压到 0~3.33V，ADC 侧直接量；
+ * 换算（V_B、Rs、ppm）在 src/hardware/gas/mq5.cpp。
+ *
+ * 载板 v1 未贴 LM393 比较器（DNP），PA2/GAS_DO 不引出，所以这里只开 ADC。
+ * 时钟：APB2 = 84MHz，预分频 4 → ADCCLK 21MHz（F407 上限 36MHz）。
+ */
+&adc123_common {
+	st,adc-prescaler = <4>;
+	status = "okay";
+};
+
+&adc1 {
+	pinctrl-0 = <&adc1_in1_pa1>;
+	pinctrl-names = "default";
+	#address-cells = <1>;
+	#size-cells = <0>;
+	status = "okay";
+
+	/*
+	 * 通道配置节点：没有它 adc_channel_setup_dt() 会返回 -ENOTSUP(-134)，
+	 * Zephyr 4.x 的 adc_sequence_init_dt() 依赖它来取增益/参考/采样时间。
+	 */
+	channel@1 {
+		reg = <1>;
+		zephyr,gain = "ADC_GAIN_1";
+		zephyr,reference = "ADC_REF_INTERNAL";
+		zephyr,acquisition-time = <ADC_ACQ_TIME_DEFAULT>;
+		zephyr,resolution = <12>;
 	};
 };

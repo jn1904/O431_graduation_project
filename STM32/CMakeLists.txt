@@ -13,7 +13,9 @@ target_include_directories(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../shared/tel
 # Hardware drivers.
 #（AHT20 不在其中：走上游 sensor 驱动 aosong,dht20，见 prj.conf）
 add_subdirectory(src/hardware/ap3216)
+add_subdirectory(src/hardware/buzzer)
 add_subdirectory(src/hardware/ft6336)
+add_subdirectory(src/hardware/gas)
 add_subdirectory(src/hardware/mlx90642)
 add_subdirectory(src/hardware/st7789v2)
 

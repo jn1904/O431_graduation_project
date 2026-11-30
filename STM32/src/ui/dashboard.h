@@ -29,7 +29,7 @@ struct EnvData {
 	float humidity_rh = NAN;   /* AHT20 湿度 */
 	float light_lx = NAN;      /* AP3216C 照度 */
 	float body_c = NAN;        /* MLX90642 初检体温 */
-	float gas_ppm = NAN;       /* MQ-2（当前未接入） */
+	float gas_ppm = NAN;       /* MQ-5 可燃气体（PA1 ADC，ppm 为未标定估算值） */
 	uint32_t uptime_s = 0;     /* 顶栏时钟（暂用开机计时，后期换 RTC/网络时间） */
 	bool online = true;        /* 设备在线（后期接 ESP32-CAM 链路状态） */
 };
