@@ -20,6 +20,12 @@ LiveHub &LiveHub::telemetry()
     return hub;
 }
 
+LiveHub &LiveHub::vision()
+{
+    static LiveHub hub;
+    return hub;
+}
+
 void LiveHub::add(const drogon::WebSocketConnectionPtr &conn)
 {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -53,6 +59,17 @@ std::size_t LiveHub::size() const
 
 void LiveHub::broadcast(const char *data, std::size_t len)
 {
+    broadcastMsg(data, len, drogon::WebSocketMessageType::Binary);
+}
+
+void LiveHub::broadcastText(const std::string &text)
+{
+    broadcastMsg(text.data(), text.size(), drogon::WebSocketMessageType::Text);
+}
+
+void LiveHub::broadcastMsg(const char *data, std::size_t len,
+                           drogon::WebSocketMessageType type)
+{
     if (data == nullptr || len == 0) {
         return;
     }
@@ -78,7 +95,7 @@ void LiveHub::broadcast(const char *data, std::size_t len)
     const std::string frame(data, len);
     for (const auto &viewer : targets) {
         try {
-            viewer->send(frame, drogon::WebSocketMessageType::Binary);
+            viewer->send(frame, type);
         } catch (const std::exception &e) {
             LOG_WARN << "live broadcast failed: " << e.what();
         }

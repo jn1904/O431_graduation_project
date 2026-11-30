@@ -12,6 +12,7 @@
 #include "RecordingRepository.h"
 #include "TaskRepository.h"
 #include "ThermalService.h"
+#include "VisionService.h"
 
 int main()
 {
@@ -58,6 +59,19 @@ int main()
         if (!o431::globalMqttSubscriber()->start()) {
             LOG_WARN << "MQTT 遥测通道未启动（设备可继续用 WebSocket 上传）";
         }
+
+        /*
+         * YOLO 检测桥（可选）：相机帧按 5fps 抽帧 POST 给独立检测服务
+         * （yolo/detector_service.py）。开关默认关闭，前端设置页/监控页可切。
+         */
+        const char *visionUrlEnv = std::getenv("O431_VISION_URL");
+        const char *visionEnabledEnv = std::getenv("O431_VISION_ENABLED");
+        const std::string visionUrl =
+            (visionUrlEnv != nullptr && *visionUrlEnv != '\0') ? visionUrlEnv
+                                                               : "http://127.0.0.1:8765";
+        const bool visionEnabled = visionEnabledEnv != nullptr && std::atoi(visionEnabledEnv) != 0;
+        o431::globalVisionService() =
+            std::make_shared<o431::VisionService>(visionUrl, visionEnabled);
 
         LOG_INFO << "O431_backend ready | SQLite = " << dbPath
                  << " | recordings = " << recordingsDir.string();

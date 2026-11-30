@@ -7,6 +7,7 @@
 #include "CameraService.h"
 #include "LiveHub.h"
 #include "TelemetryFrame.h"
+#include "VisionService.h"
 
 using namespace drogon;
 
@@ -69,6 +70,11 @@ void CameraWsController::handleNewMessage(const WebSocketConnectionPtr &conn,
     }
 
     LiveHub::camera().broadcast(message.data(), message.size());
+
+    /* YOLO 检测（独立 Python 服务，内部限速；开关关闭时不发请求） */
+    if (auto vision = globalVisionService()) {
+        vision->submitFrame(parsed->payload.data(), parsed->payload.size());
+    }
 }
 
 void CameraWsController::handleConnectionClosed(const WebSocketConnectionPtr &conn)

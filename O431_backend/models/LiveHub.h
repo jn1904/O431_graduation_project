@@ -12,6 +12,7 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#include <string>
 
 namespace o431 {
 
@@ -23,6 +24,9 @@ class LiveHub {
     /* 热成像 + 环境数据（/api/telemetry/live） */
     static LiveHub &telemetry();
 
+    /* YOLO 检测结果 JSON（/api/vision/live） */
+    static LiveHub &vision();
+
     void add(const drogon::WebSocketConnectionPtr &conn);
     void remove(const drogon::WebSocketConnectionPtr &conn);
     std::size_t size() const;
@@ -30,8 +34,14 @@ class LiveHub {
     /* 把一帧二进制数据发给所有订阅者（已断开的顺手清掉） */
     void broadcast(const char *data, std::size_t len);
 
+    /* 文本消息（JSON）广播 */
+    void broadcastText(const std::string &text);
+
   private:
     LiveHub() = default;
+
+    void broadcastMsg(const char *data, std::size_t len,
+                      drogon::WebSocketMessageType type);
 
     mutable std::mutex mutex_;
     std::set<std::weak_ptr<drogon::WebSocketConnection>,
