@@ -18,6 +18,7 @@ add_subdirectory(src/hardware/ft6336)
 add_subdirectory(src/hardware/gas)
 add_subdirectory(src/hardware/mlx90642)
 add_subdirectory(src/hardware/st7789v2)
+add_subdirectory(src/hardware/ws2812)
 
 # UI 页面（LVGL）+ 子集化中文字体。
 add_subdirectory(src/ui)

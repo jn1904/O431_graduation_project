@@ -1,23 +1,20 @@
 """
-O431 workspace-only workaround for a broken read-only Zephyr module.
+O431 workspace-only workaround for an empty Zephyr module YAML.
 
-The upstream file
-
-    /home/o431/zephyrproject/modules/hal/st/zephyr/module.yml
-
-is empty (0 bytes) in this read-only installation, which makes `west boards`
-(and any from-scratch `west build`) abort with:
+When the workspace's hal_st module.yml is empty (0 bytes) -- e.g. a read-only
+or partially damaged Zephyr checkout -- `west boards` (and any from-scratch
+`west build`) abort with:
 
     ERROR: Malformed module YAML file: .../hal/st/zephyr/module.yml
     None is not of type 'object' in $
 
-Since / is mounted read-only we cannot repair the file in place, so this
-sitecustomize shim transparently serves the correct module.yml content kept in
-hal_st_module.yml (exported from the module's git HEAD) whenever Zephyr's
-zephyr_module.py reads exactly that path.
+If the file cannot be repaired in place, this sitecustomize shim transparently
+serves the correct module.yml content kept in hal_st_module.yml (exported from
+the module's git HEAD) whenever Zephyr's zephyr_module.py reads that path.
 
 Design notes:
-  * Enabled only when O431_FIX_HAL_ST=1 (set by the workspace zephyr-env.sh).
+  * Enabled only when O431_FIX_HAL_ST=1; the real path to patch comes from
+    O431_HAL_ST_MODULE_YAML (both set by the workspace zephyr-env.sh).
   * Self-disabling: if the real file is no longer empty, this is a no-op, so
     it is harmless on a normal (writable) checkout.
   * Only that single file path is redirected; everything else is untouched.
@@ -30,9 +27,11 @@ def _install_hal_st_fix():
     if os.environ.get("O431_FIX_HAL_ST") != "1":
         return
 
-    broken = os.path.realpath(
-        "/home/o431/zephyrproject/modules/hal/st/zephyr/module.yml"
-    )
+    target = os.environ.get("O431_HAL_ST_MODULE_YAML")
+    if not target:
+        return
+
+    broken = os.path.realpath(target)
 
     try:
         if not os.path.isfile(broken) or os.path.getsize(broken) != 0:

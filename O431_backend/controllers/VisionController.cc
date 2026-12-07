@@ -1,5 +1,8 @@
 #include "VisionController.h"
 
+#include <string>
+
+#include "DeviceRegistry.h"
 #include "VisionService.h"
 
 using namespace drogon;
@@ -18,46 +21,81 @@ void sendError(std::function<void(const HttpResponsePtr &)> &&callback,
     callback(resp);
 }
 
-HttpResponsePtr statusResponse()
+// 取目标设备：body > 查询参数 > 最后上报 status 的设备
+std::string deviceOf(const HttpRequestPtr &req, const Json::Value *body = nullptr)
 {
-    auto service = globalVisionService();
-    if (!service) {
-        Json::Value body;
-        body["error"] = "vision service not initialized";
-        return HttpResponse::newHttpJsonResponse(body);
+    std::string device;
+
+    if (body != nullptr && body->isMember("device") && (*body)["device"].isString()) {
+        device = (*body)["device"].asString();
+    }
+    if (device.empty()) {
+        device = req->getParameter("device");
+    }
+    if (device.empty()) {
+        if (auto registry = globalDeviceRegistry()) {
+            device = registry->lastDeviceId();
+        }
+    }
+    return DeviceRegistry::normalize(device);
+}
+
+// 组装设备的 YOLO 检测状态 JSON
+HttpResponsePtr statusResponse(const std::string &device)
+{
+    auto registry = globalDeviceRegistry();
+    auto ctx = (registry != nullptr) ? registry->find(device) : nullptr;
+
+    Json::Value json;
+    if (ctx && ctx->vision) {
+        json = ctx->vision->statusJson();
+    } else {
+        json["device"] = device;
+        json["enabled"] = false;
+        json["requests"] = 0;
+        json["errors"] = 0;
+        json["lastMs"] = 0.0;
+        json["alarm"] = false;
+        json["detections"] = Json::Value(Json::arrayValue);
+        json["lastResultAgeMs"] = -1;
+        json["error"] = "device not found";
     }
 
-    auto resp = HttpResponse::newHttpJsonResponse(service->statusJson());
+    auto resp = HttpResponse::newHttpJsonResponse(json);
     resp->addHeader("Cache-Control", "no-store");
     return resp;
 }
 
 }  // namespace
 
+// GET /api/vision/status：返回 YOLO 检测状态
 void VisionController::status(const HttpRequestPtr &req,
                               std::function<void(const HttpResponsePtr &)> &&callback)
 {
-    (void)req;
-    callback(statusResponse());
+    callback(statusResponse(deviceOf(req)));
 }
 
+// POST /api/vision/enable：开关 YOLO 检测（body: {"enabled": true|false}）
 void VisionController::enable(const HttpRequestPtr &req,
                               std::function<void(const HttpResponsePtr &)> &&callback)
 {
-    auto service = globalVisionService();
-    if (!service) {
-        sendError(std::move(callback), k503ServiceUnavailable, "vision service 未初始化");
-        return;
-    }
-
     auto body = req->getJsonObject();
     if (!body || !(*body)["enabled"].isBool()) {
         sendError(std::move(callback), k400BadRequest, "body 必须是 {\"enabled\": true|false}");
         return;
     }
 
-    service->setEnabled((*body)["enabled"].asBool());
-    callback(statusResponse());
+    const std::string device = deviceOf(req, body.get());
+
+    auto registry = globalDeviceRegistry();
+    auto ctx = (registry != nullptr) ? registry->find(device) : nullptr;
+    if (!ctx || !ctx->vision) {
+        sendError(std::move(callback), k404NotFound, "device not found");
+        return;
+    }
+
+    ctx->vision->setEnabled((*body)["enabled"].asBool());
+    callback(statusResponse(device));
 }
 
 }  // namespace o431

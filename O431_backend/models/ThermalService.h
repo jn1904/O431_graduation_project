@@ -7,25 +7,27 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "TelemetryFrame.h"
 
 namespace o431 {
 
-/**
- * @brief 热成像 + 环境数据的运行时状态。
- *
- * ESP32 通过 WebSocket 把两类帧传上来：
- *   - 热成像（type=0x02，1536 字节，32x24 int16）
- *   - 环境数据（type=0x03，12 字节：AHT20 温湿度 / MQ5 气体 / 蜂鸣器）
- *
- * 这里只保留"最新一帧"供首次加载（/api/thermal/latest）和状态查询用；
- * 实时流直接由控制器转发给浏览器，不在这里排队（热成像是可丢数据，
- * 积压只会让画面越来越旧）。
- */
+// 热成像 + 环境数据的运行时状态：只保留最新一帧供首次加载与状态查询。
 class ThermalService {
   public:
+    explicit ThermalService(std::string device = "default")
+        : device_(std::move(device))
+    {
+    }
+
+    const std::string &device() const
+    {
+        return device_;
+    }
+
     /** 处理一帧热成像（线程安全）。len 必须等于 kThermalBytes 才接受。 */
     void onThermal(const char *data, std::size_t len, uint16_t session, uint32_t tsMs);
 
@@ -42,6 +44,7 @@ class ThermalService {
     uint16_t session() const;
 
   private:
+    std::string device_;
     mutable std::mutex mutex_;
 
     std::vector<char> latest_;

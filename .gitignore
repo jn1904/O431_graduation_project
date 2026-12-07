@@ -26,6 +26,7 @@
 # CMake / Zephyr / ESP-IDF 构建目录
 build/
 Build/
+build-*/
 cmake-build-*/
 twister-out*/
 .west/

@@ -1,30 +1,11 @@
-/*
- * MQTT 遥测订阅（libmosquitto）。
- *
- * 设备侧（ESP32-CAM）按设计文档把热成像 / 环境数据发布到 broker：
- *   <prefix>/<device>/thermal   负载 = 统一帧（0x02，1549 B）
- *   <prefix>/<device>/env       负载 = 统一帧（0x03，25 B）
- *   <prefix>/<device>/status    负载 = JSON 状态（LWT 掉线检测用）
- *   <prefix>/<device>/video     负载 = 统一帧（0x01，JPEG；默认不订阅）
- *
- * 订阅后：解析统一帧 -> 喂给 ThermalService / CameraService -> 经 LiveHub
- * 转发给浏览器（前端仍用原来的 /api/telemetry/live、/api/camera/live）。
- *
- * 环境变量（都有默认值）：
- *   O431_MQTT_HOST       默认 127.0.0.1
- *   O431_MQTT_PORT       默认 1884
- *   O431_MQTT_USER       默认空（匿名）
- *   O431_MQTT_PASS       默认空
- *   O431_MQTT_PREFIX     默认 o431
- *   O431_MQTT_VIDEO      默认 0（置 1 时也订阅 <prefix>/+/video）
- *   O431_MQTT_CLIENT_ID  默认 o431-backend
- */
+// MQTT 遥测订阅（libmosquitto）：解析统一帧后喂给 Thermal/Camera 服务并经 LiveHub 转发给浏览器。
 #pragma once
 
 #include <json/json.h>
 
 #include <atomic>
 #include <cstddef>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -50,6 +31,12 @@ class MqttSubscriber {
     /* 向设备下发指令：<prefix>/<device>/cmd（body 是 JSON，如 {"cmd":"reboot"}） */
     bool publishCommand(const std::string &device, const std::string &json);
 
+    /* 最近一次上报 status 的设备 ID（空 = 还没有设备上报过） */
+    std::string lastDeviceId() const;
+
+    /* 指定设备的 MQTT 状态 / 回执 / 最近上报时间 */
+    Json::Value statusForDevice(const std::string &device) const;
+
     /* 运行状态（连接情况 + 最近一次 status / ack） */
     Json::Value statusJson() const;
 
@@ -59,7 +46,8 @@ class MqttSubscriber {
     static void onDisconnectCb(struct mosquitto *m, void *obj, int rc);
 
     void subscribeAll();
-    void handleMessage(const std::string &kind, const char *payload, std::size_t len);
+    void handleMessage(const std::string &kind, const std::string &device,
+                       const char *payload, std::size_t len);
     void reconnectLoop();
 
     struct mosquitto *mosq_ = nullptr;
@@ -78,6 +66,10 @@ class MqttSubscriber {
     std::string lastStatus_;
     std::string lastAckDevice_;
     std::string lastAck_;
+
+    std::map<std::string, std::string> deviceStatus_;
+    std::map<std::string, std::string> deviceAck_;
+    std::map<std::string, long long> deviceSeenMs_;
 };
 
 /* 全局单例（main.cc 里创建） */

@@ -1,8 +1,5 @@
-/*
- * 有源蜂鸣器驱动实现。电路与极性见 buzzer.h。
- *
- * SPDX-License-Identifier: Apache-2.0
- */
+// 有源蜂鸣器驱动实现（电路与极性见 buzzer.h）
+// SPDX-License-Identifier: Apache-2.0
 
 #include <buzzer.h>
 
@@ -13,6 +10,7 @@ LOG_MODULE_REGISTER(o431_buzzer, CONFIG_LOG_DEFAULT_LEVEL);
 
 namespace o431::buzzer {
 
+// 配置 PD12 为输出，上电保持关闭（不响）
 int Buzzer::init()
 {
 	if (!gpio_is_ready_dt(&gpio_)) {
@@ -20,7 +18,6 @@ int Buzzer::init()
 		return -ENODEV;
 	}
 
-	/* 输出低（N-MOS 截止），上电不响 */
 	int ret = gpio_pin_configure_dt(&gpio_, GPIO_OUTPUT_INACTIVE);
 
 	if (ret != 0) {
@@ -45,4 +42,4 @@ Buzzer &defaultBuzzer()
 	return buzzer;
 }
 
-} /* namespace o431::buzzer */
+} // namespace o431::buzzer

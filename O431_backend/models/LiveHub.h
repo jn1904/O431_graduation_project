@@ -1,9 +1,4 @@
-/*
- * 进程内的实时订阅者登记表（视频 / 遥测各一份）。
- *
- * 为什么单独抽出来：WS 控制器实例的生命周期由 drogon 管理，而 MQTT 订阅线程
- * 也要把帧推给浏览器；两边共用这一份登记表，就不依赖控制器的实例语义。
- */
+// 进程内的实时订阅者登记表（视频/遥测/视觉各一份），供 WS 控制器与 MQTT 线程共用。
 #pragma once
 
 #include <drogon/WebSocketConnection.h>
@@ -20,12 +15,15 @@ class LiveHub {
   public:
     /* 摄像头实时帧（/api/camera/live） */
     static LiveHub &camera();
+    static LiveHub &camera(const std::string &device);
 
     /* 热成像 + 环境数据（/api/telemetry/live） */
     static LiveHub &telemetry();
+    static LiveHub &telemetry(const std::string &device);
 
     /* YOLO 检测结果 JSON（/api/vision/live） */
     static LiveHub &vision();
+    static LiveHub &vision(const std::string &device);
 
     void add(const drogon::WebSocketConnectionPtr &conn);
     void remove(const drogon::WebSocketConnectionPtr &conn);

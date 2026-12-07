@@ -33,8 +33,17 @@ Ai-Thinker ESP32-CAM（经典 ESP32 + OV2640）：**相机 JPEG 走 WebSocket �
   （`TARGET_BPS` 目标带宽），断线退避 1/2/4/8/16 s 重连。
 - **遥测桥**：UART2（GPIO13 RX / GPIO14 TX，460800 8N1）收 F407 统一帧，
   切帧 → 补会话号 → 校验和差分更新 → 按类型发布到 MQTT。
-- **指令**：订阅 `cmd`，目前支持 `{"cmd":"reboot"}` / `{"cmd":"ping"}`，
-  执行后回 `ack`；未知指令回 `{"ok":false}`。
+- **指令**：订阅 `cmd`，本地处理 `reboot` / `ping`；其余转发给 STM32：
+  - `{"cmd":"body_threshold","lowC":36.0,"highC":37.2}` → 体温阈值
+  - `{"cmd":"manual_alarm","on":true,"seconds":10}` → STM32 蜂鸣器
+  - `{"cmd":"set_brightness","value":60}` / `{"cmd":"set_theme","theme":"dark"}`
+  - `{"cmd":"buzzer_test","seconds":3}` / `{"cmd":"query_settings"}`
+  - `{"cmd":"apply_settings", ...}` → 后端保存设置/上线补发（阈值+亮度+主题）
+  - STM32 执行后回 ACK，ESP32 转成 MQTT `ack`；转发失败时本地回 `{"ok":false}`。
+- **校时**：优先 NTP（SNTP）；NTP 失败（部分热点封 UDP 123）时用
+  `http://www.baidu.com/` 的 `Date` 响应头兜底（plain HTTP，避免 TLS 依赖正确时间）。
+  时间有效后通过 UART2 发 `SET_TIME`（UTC epoch + 时区，默认 +480），之后每 10 分钟一次；
+  检测到 F407 重启（时间戳回跳）时立即补发。
 - **日志统计**：每 5 秒一行 `遥测: 收 N 帧 / MQTT 发 M / 重同步 R / 失败 F，MQTT 在线|断开`。
 
 ## 目录
@@ -74,7 +83,7 @@ F407 通过 USART2 持续发两类二进制帧（格式见
 | F407 | ESP32-CAM |
 |---|---|
 | PD5（USART2_TX） | **GPIO13**（UART2 RX） |
-| PD6（USART2_RX） | **GPIO14**（UART2 TX，只上行时可不接） |
+| PD6（USART2_RX） | **GPIO14**（UART2 TX，下行指令/校时必需） |
 | GND | GND |
 
 > **别接 UART0（GPIO1/3）**：那是烧录 + 串口日志口。烧录时把 PD5/PD6 拔掉或给 F407 断电。
@@ -145,6 +154,8 @@ I (xxxx) o431_bridge: 遥测: 收 10 帧 / MQTT 发 10 / 重同步 0 / 失败 0�
 |---|---|
 | 相机分辨率 / JPEG 质量 / 目标码率 | `main/main.c`（`CAM_PIN_*`、`TARGET_BPS`、`FPS_MAX/MIN`） |
 | 板间 UART 引脚 / 波特率 | `main/uart_bridge.c`（`BRIDGE_PIN_*`、`BRIDGE_BAUD`） |
+| NTP / HTTP 校时 | `main/main.c` 的 `sync_time()` / `http_time_sync()` |
+| 下发时区 | `main/uart_bridge.h` 的 `O431_TZ_OFFSET_MIN` |
 | MQTT 默认 broker / 前缀 | `main/config_store.h`（`O431_DEFAULT_MQTT_*`），或配网页 |
 | 默认相机 WebSocket 地址 | `main/config_store.h`（`O431_DEFAULT_WS_URI`） |
 | 配网页面字段 | `main/prov_page.html` + `main/prov.c`（`h_cfg` / `h_save`） |
@@ -156,7 +167,8 @@ I (xxxx) o431_bridge: 遥测: 收 10 帧 / MQTT 发 10 / 重同步 0 / 失败 0�
   实时画面由后端 `/api/camera/live` 提供给浏览器，设备本身不再暴露 `/`、`/jpg`；
 - 相机参数是 `main.c` 里的常量（没有 `CAM_FRAME_SIZE` 这类宏）；
 - 遥测数据在 MQTT 上**不落盘**：F407 重启前后靠会话号区分，历史回放还没有；
-- 指令集很小（`reboot` / `ping`），要调亮度、开关热帧需扩展 `mqtt_uplink.c`；
+- 下行指令已覆盖阈值/报警/亮度/主题/校时；采样周期（`set_rate`）尚未实现；
+- 时区固定 **UTC+8**（`uart_bridge.h` 的 `O431_TZ_OFFSET_MIN`），换地区需改宏；
 - 固件与 IDF 版本绑定较紧（`espressif/mqtt` 要求 IDF ≥ 5.3，本工程锁 6.1）。
 
 ## 为什么不用 Zephyr

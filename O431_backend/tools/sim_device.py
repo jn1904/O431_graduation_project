@@ -1,33 +1,5 @@
 #!/usr/bin/env python3
-"""
-O431 设备模拟器 —— 不用接 ESP32/STM32 就能调后端和前端。
-
-按 models/TelemetryFrame.h 里定义的统一帧格式发数据：
-
-    偏移  长度  字段
-    0     1     魔数 'O' (0x4F)
-    1     1     版本 0x01
-    2     1     类型   0x01=视频JPEG  0x02=热成像  0x03=环境
-    3     1     标志
-    4     2     会话ID u16 小端
-    6     4     时间戳 ms u32 小端
-    10    2     负载长度 u16 小端
-    12    N     负载
-    12+N  1     校验和（0..11+N 的 XOR）
-
-用法：
-    # 只发热成像 + 环境数据
-    python3 tools/sim_device.py
-
-    # 指定地址 / 频率
-    python3 tools/sim_device.py --host 127.0.0.1:5555 --thermal-hz 15
-
-    # 顺带也推视频（用 PIL 生成 JPEG，需要 pillow）
-    python3 tools/sim_device.py --video
-
-    # 只发一次，用来快速验证
-    python3 tools/sim_device.py --once
-"""
+"""O431 设备模拟器：按统一帧格式向后端推热成像/环境/可选视频。"""
 
 import argparse
 import base64
@@ -87,10 +59,11 @@ def make_thermal(ts_ms):
 
 
 def make_env(ts_ms):
+    """生成一帧环境数据。"""
     t = ts_ms / 1000.0
     temp = 24.5 + 1.2 * math.sin(t * 0.05)
     humid = 55.0 + 8.0 * math.sin(t * 0.03)
-    gas = int(1200 + 300 * math.sin(t * 0.2) + random.uniform(-40, 40))
+    gas = int(1200 + 300 * math.sin(t * 0.2))
     buzzer = 1 if gas > 1450 else 0
     return struct.pack(ENV_FORMAT, int(temp * 100), int(humid * 100),
                        max(0, gas), buzzer, b"\0" * 5)
@@ -119,6 +92,7 @@ class WsClient:
     """极简 WebSocket 客户端（只用到二进制发送）"""
 
     def __init__(self, host, port, path, timeout=10):
+        """建立 TCP 连接并完成 WebSocket 握手。"""
         self.sock = socket.create_connection((host, port), timeout=timeout)
         key = base64.b64encode(os.urandom(16)).decode()
         req = (f"GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\n"
@@ -138,6 +112,7 @@ class WsClient:
         self.status = status
 
     def send_bin(self, payload):
+        """发送一帧二进制 WebSocket 消息。"""
         mask = os.urandom(4)
         n = len(payload)
         if n < 126:
@@ -157,9 +132,11 @@ class WsClient:
 
 
 def main():
+    """入口：连接遥测/视频通道并循环推帧。"""
     ap = argparse.ArgumentParser(description="O431 设备模拟器")
     ap.add_argument("--host", default="127.0.0.1:5555", help="后端地址 host:port")
     ap.add_argument("--token", default="o431-cam-token")
+    ap.add_argument("--device", default="", help="设备 ID（附加到 WS 上传路径）")
     ap.add_argument("--thermal-hz", type=float, default=15.0)
     ap.add_argument("--env-hz", type=float, default=1.0)
     ap.add_argument("--video", action="store_true", help="同时推视频（另开一条连接）")
@@ -173,12 +150,14 @@ def main():
     session = random.randint(1, 65535)
     print(f"会话ID = {session}")
 
-    tel = WsClient(host, port, f"/api/telemetry/upload?token={args.token}")
+    dev_query = f"&device={args.device}" if args.device else ""
+
+    tel = WsClient(host, port, f"/api/telemetry/upload?token={args.token}{dev_query}")
     print(f"遥测通道: {tel.status}")
 
     vid = None
     if args.video:
-        vid = WsClient(host, port, f"/api/camera/upload?token={args.token}")
+        vid = WsClient(host, port, f"/api/camera/upload?token={args.token}{dev_query}")
         print(f"视频通道: {vid.status}")
 
     t0 = time.time()

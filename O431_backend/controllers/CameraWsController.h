@@ -6,13 +6,7 @@
 
 namespace o431 {
 
-/**
- * 摄像头 WebSocket 长连接：
- *   /api/camera/upload?token=xxx  — ESP32 上传二进制 JPEG 帧（发完不等回包）
- *   /api/camera/live              — 浏览器订阅，实时接收每一帧
- *
- * 订阅者登记在 LiveHub::camera() 里（MQTT 的 video 主题也往这里广播）。
- */
+// 摄像头 WebSocket 长连接：上传与订阅，订阅者登记在 LiveHub::camera()
 class CameraWsController : public drogon::WebSocketController<CameraWsController> {
   public:
     WS_PATH_LIST_BEGIN

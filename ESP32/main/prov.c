@@ -22,16 +22,13 @@
 
 static const char *TAG = "o431_prov";
 
-/* 由 EMBED_FILES 生成的符号（见 main/CMakeLists.txt） */
+// 由 EMBED_FILES 生成的符号（见 main/CMakeLists.txt）
 extern const char prov_page_start[] asm("_binary_prov_page_html_start");
 extern const char prov_page_end[] asm("_binary_prov_page_html_end");
 
 #define PROV_AP_MAX_STA   2
 #define PROV_AP_CHANNEL   1
-/*
- * 没人连着配网热点多久就重启一次（毫秒）。
- * 只要还有手机连着，就永远不会超时 —— 避免用户正在填表时设备自己重启。
- */
+// 无人连接配网热点的空闲超时（毫秒）
 #define PROV_IDLE_MS      (10 * 60 * 1000)
 #define MAX_APS           16
 #define BODY_MAX          768
@@ -40,13 +37,10 @@ static char s_ap_ssid[33];
 static wifi_ap_record_t s_aps[MAX_APS];
 static int s_ap_count;
 
-/* 当前连着配网热点的手机数，用于上面那个"有人就不超时"的判断 */
+// 当前连着配网热点的手机数（有人连接就不超时）
 static volatile int s_ap_clients = 0;
 
-/* ------------------------------------------------------------------ */
-/* 小工具                                                              */
-/* ------------------------------------------------------------------ */
-
+// URL 解码（%xx 与 +）
 static void url_decode(char *s)
 {
     char *o = s;
@@ -73,11 +67,7 @@ static void url_decode(char *s)
     *o = '\0';
 }
 
-/*
- * 从 urlencoded 表单里取一个字段并解码。
- * 找不到返回 false 且 out 置空；字段比 outsz 长时截断并把 *truncated 置 true
- * （调用方据此给用户明确的"太长"提示，而不是拿着被截断的值去连 WiFi）。
- */
+// 从 urlencoded 表单取字段并解码；过长时置 truncated
 static bool form_field(const char *body, const char *key, char *out, size_t outsz,
                        bool *truncated)
 {
@@ -118,7 +108,7 @@ static bool form_field(const char *body, const char *key, char *out, size_t outs
     return false;
 }
 
-/* JSON 字符串转义（SSID 里可能有引号/反斜杠/控制字符） */
+// JSON 字符串转义
 static void json_escape(const char *in, char *out, size_t outsz)
 {
     size_t o = 0;
@@ -136,10 +126,7 @@ static void json_escape(const char *in, char *out, size_t outsz)
     out[o] = '\0';
 }
 
-/* ------------------------------------------------------------------ */
-/* WiFi                                                                */
-/* ------------------------------------------------------------------ */
-
+// AP 连接/断开事件：维护热点客户端计数
 static void prov_wifi_event(void *arg, esp_event_base_t base,
                             int32_t id, void *data)
 {
@@ -162,6 +149,7 @@ static void prov_wifi_event(void *arg, esp_event_base_t base,
     }
 }
 
+// 生成带 MAC 后缀的 AP SSID，多台相机不会重名
 static void build_ap_ssid(void)
 {
     uint8_t mac[6] = {0};
@@ -169,10 +157,10 @@ static void build_ap_ssid(void)
         snprintf(s_ap_ssid, sizeof(s_ap_ssid), "O431-CAM-Setup");
         return;
     }
-    /* 带 MAC 后缀，多个相机同时配网时不会重名 */
     snprintf(s_ap_ssid, sizeof(s_ap_ssid), "O431-CAM-%02X%02X", mac[4], mac[5]);
 }
 
+// 扫描周边热点并缓存结果
 static void scan_aps(void)
 {
     s_ap_count = 0;
@@ -180,7 +168,7 @@ static void scan_aps(void)
     wifi_scan_config_t sc = {0};
     sc.show_hidden = false;
 
-    esp_err_t err = esp_wifi_scan_start(&sc, true /* 阻塞直到扫完 */);
+    esp_err_t err = esp_wifi_scan_start(&sc, true);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "扫描失败: %s", esp_err_to_name(err));
         return;
@@ -191,18 +179,17 @@ static void scan_aps(void)
         ESP_LOGW(TAG, "取扫描结果失败");
         return;
     }
-    esp_wifi_clear_ap_list();   /* 释放 WiFi 驱动内部持有的列表 */
+    esp_wifi_clear_ap_list();
     s_ap_count = (int)n;
     ESP_LOGI(TAG, "扫描到 %d 个热点", s_ap_count);
 }
 
+// 启动 APSTA：开配网热点，同时保留 STA 用于扫描
 static void prov_wifi_start_ap(void)
 {
     build_ap_ssid();
 
     wifi_config_t ap = {0};
-    /* ap.ssid 是 32 字节定长且不要求 NUL 结尾，长度由 ssid_len 给出。
-       这里不能用 snprintf：目标 32 字节而源最长 33 字节，会被 -Wformat-truncation 拦下。 */
     size_t n = strlen(s_ap_ssid);
     if (n > sizeof(ap.ap.ssid)) {
         n = sizeof(ap.ap.ssid);
@@ -211,11 +198,10 @@ static void prov_wifi_start_ap(void)
     ap.ap.ssid_len = (uint8_t)n;
     ap.ap.channel = PROV_AP_CHANNEL;
     ap.ap.max_connection = PROV_AP_MAX_STA;
-    ap.ap.authmode = WIFI_AUTH_OPEN;   /* 开放热点：配网期短，图方便 */
+    ap.ap.authmode = WIFI_AUTH_OPEN;
     ap.ap.pmf_cfg.required = false;
 
-    /* APSTA：用 AP 提供配网页，同时保留 STA 接口以便扫描周边热点 */
-    ESP_ERROR_CHECK_WITHOUT_ABORT(esp_wifi_stop());   /* 可能是从 STA 模式过来的 */
+    ESP_ERROR_CHECK_WITHOUT_ABORT(esp_wifi_stop());
     vTaskDelay(pdMS_TO_TICKS(100));
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_APSTA));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap));
@@ -228,7 +214,7 @@ static void prov_wifi_start_ap(void)
     }
 }
 
-/* DHCP Option 114：告诉手机"这里有 captive portal，去这个地址"。 */
+// 设置 DHCP Option 114 指向 captive portal
 static void set_captiveportal_uri(void)
 {
     esp_netif_t *netif = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
@@ -252,10 +238,7 @@ static void set_captiveportal_uri(void)
     ESP_LOGI(TAG, "DHCP Option 114 -> %s (%s)", uri, esp_err_to_name(err));
 }
 
-/* ------------------------------------------------------------------ */
-/* HTTP 处理                                                           */
-/* ------------------------------------------------------------------ */
-
+// 返回配网页面
 static esp_err_t h_root(httpd_req_t *req)
 {
     httpd_resp_set_type(req, "text/html; charset=utf-8");
@@ -264,7 +247,7 @@ static esp_err_t h_root(httpd_req_t *req)
                            (ssize_t)(prov_page_end - prov_page_start));
 }
 
-/* 当前配置（不回传密码，只说明有没有存过） */
+// 返回当前配置（不回传密码）
 static esp_err_t h_cfg(httpd_req_t *req)
 {
     o431_config_t cfg;
@@ -295,7 +278,7 @@ static esp_err_t h_cfg(httpd_req_t *req)
     return httpd_resp_send(req, buf, HTTPD_RESP_USE_STRLEN);
 }
 
-/* 周边热点列表（用启动时缓存的结果，见 h_scan 里的说明） */
+// 返回周边热点列表 JSON
 static esp_err_t send_scan_json(httpd_req_t *req)
 {
     static char buf[2048];
@@ -317,21 +300,20 @@ static esp_err_t send_scan_json(httpd_req_t *req)
     return httpd_resp_send(req, buf, HTTPD_RESP_USE_STRLEN);
 }
 
-/*
- * 扫描会短暂占用射频，正在连着配网热点的手机可能卡一下，
- * 所以页面加载时用的是启动前就扫好的缓存，只有用户主动点"重新扫描"才真扫。
- */
+// 返回启动时缓存的热点列表（扫描会短暂占用射频）
 static esp_err_t h_scan(httpd_req_t *req)
 {
     return send_scan_json(req);
 }
 
+// 重新扫描并返回热点列表
 static esp_err_t h_rescan(httpd_req_t *req)
 {
     scan_aps();
     return send_scan_json(req);
 }
 
+// 保存配网表单（留空字段保持原值）并重启
 static esp_err_t h_save(httpd_req_t *req)
 {
     char body[BODY_MAX];
@@ -355,14 +337,9 @@ static esp_err_t h_save(httpd_req_t *req)
     }
     body[got] = '\0';
 
-    /* 先完整继承旧配置：表单里留空的字段保持原值 */
     o431_config_t cfg;
     config_load(&cfg);
 
-    /*
-     * 每个字段解析进与目标等长的缓冲，是否被截断由 truncated 标志明确告知，
-     * 不依赖 snprintf 的静默截断（那样用户会拿着一个错的不完整 SSID 去连）。
-     */
     char v_ssid[CFG_SSID_MAX];
     char v_pass[CFG_PASS_MAX];
     char v_uri[CFG_URI_MAX];
@@ -381,7 +358,6 @@ static esp_err_t h_save(httpd_req_t *req)
             strlcpy(cfg.wifi_ssid, v_ssid, sizeof(cfg.wifi_ssid));
         }
     }
-    /* 密码留空表示"不修改"，方便只换后端地址时不用重打密码 */
     if (err == NULL &&
         form_field(body, "pass", v_pass, sizeof(v_pass), &trunc) && v_pass[0] != '\0') {
         if (trunc) {
@@ -398,7 +374,6 @@ static esp_err_t h_save(httpd_req_t *req)
             strlcpy(cfg.ws_uri, v_uri, sizeof(cfg.ws_uri));
         }
     }
-    /* ---- MQTT：遥测 / 指令通道 ---- */
     if (err == NULL &&
         form_field(body, "mqtt_host", v_mqtt_host, sizeof(v_mqtt_host), &trunc) &&
         v_mqtt_host[0] != '\0') {
@@ -426,7 +401,6 @@ static esp_err_t h_save(httpd_req_t *req)
             strlcpy(cfg.mqtt_user, v_mqtt_user, sizeof(cfg.mqtt_user));
         }
     }
-    /* 密码留空 = 不修改（和 WiFi 密码一致） */
     if (err == NULL &&
         form_field(body, "mqtt_pass", v_mqtt_pass, sizeof(v_mqtt_pass), &trunc) &&
         v_mqtt_pass[0] != '\0') {
@@ -473,13 +447,13 @@ static esp_err_t h_save(httpd_req_t *req)
 
     if (ok) {
         ESP_LOGW(TAG, "配置已保存，2 秒后重启进入推流模式");
-        vTaskDelay(pdMS_TO_TICKS(2000));   /* 留时间让浏览器收到响应 */
+        vTaskDelay(pdMS_TO_TICKS(2000));
         esp_restart();
     }
     return ESP_OK;
 }
 
-/* 恢复出厂设置（清 NVS 后重启，会再次进入配网） */
+// 恢复出厂设置并重启
 static esp_err_t h_reset(httpd_req_t *req)
 {
     config_erase();
@@ -490,24 +464,24 @@ static esp_err_t h_reset(httpd_req_t *req)
     return ESP_OK;
 }
 
-/* 其它任何路径 -> 回配网页（captive portal 的关键：让手机判定为门户页） */
+// 其它路径 303 跳回配网页（captive portal）
 static esp_err_t h_404(httpd_req_t *req, httpd_err_code_t err)
 {
     (void)err;
     httpd_resp_set_status(req, "303 See Other");
     httpd_resp_set_hdr(req, "Location", "/");
-    /* iOS 要求 302/303 响应里带内容才认作 captive portal */
     httpd_resp_send(req, "Redirect to captive portal", HTTPD_RESP_USE_STRLEN);
     return ESP_OK;
 }
 
+// 启动 HTTP 服务并注册路由
 static httpd_handle_t start_webserver(void)
 {
     httpd_handle_t server = NULL;
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.max_open_sockets = 7;
     config.lru_purge_enable = true;
-    config.stack_size = 8192;   /* 默认 4096，构 JSON + 解析表单有点紧 */
+    config.stack_size = 8192;
 
     if (httpd_start(&server, &config) != ESP_OK) {
         return NULL;
@@ -528,21 +502,13 @@ static httpd_handle_t start_webserver(void)
     return server;
 }
 
-/* ------------------------------------------------------------------ */
-/* 入口                                                                */
-/* ------------------------------------------------------------------ */
-
-/*
- * 自检：设备把自己当客户端，访问一遍刚起来的配网页。
- * 便携机没有无线网卡、连不上设备热点时用它验证 HTTP 服务和嵌入页面。
- * 正常固件保持 0。
- */
+// 自检：设备作为客户端访问配网页，验证 HTTP 服务与嵌入页面（默认关闭）
 #define PROV_SELFTEST 0
 
 #if PROV_SELFTEST
 #include "esp_http_client.h"
 
-/* 模拟浏览器的 application/x-www-form-urlencoded 编码 */
+// 模拟浏览器的 application/x-www-form-urlencoded 编码
 static void selftest_urlenc(const char *in, char *out, size_t outsz)
 {
     static const char *hex = "0123456789ABCDEF";
@@ -560,6 +526,7 @@ static void selftest_urlenc(const char *in, char *out, size_t outsz)
     out[o] = '\0';
 }
 
+// 发送 POST 请求并返回状态码
 static int selftest_post(const char *path, const char *body, char *out, size_t outsz)
 {
     char url[64];
@@ -589,9 +556,9 @@ static int selftest_post(const char *path, const char *body, char *out, size_t o
     return status;
 }
 
+// 配网自检：GET 各端点 / URI 校验 / POST save
 static void prov_selftest(void)
 {
-    /* ---- 1) GET 各端点 ---- */
     static const char *paths[] = {"/", "/cfg", "/scan", "/nope"};
     for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); ++i) {
         char url[64];
@@ -600,7 +567,7 @@ static void prov_selftest(void)
         esp_http_client_config_t c = {0};
         c.url = url;
         c.timeout_ms = 5000;
-        c.disable_auto_redirect = true;   /* 想看到 303 本身 */
+        c.disable_auto_redirect = true;
 
         esp_http_client_handle_t h = esp_http_client_init(&c);
         if (esp_http_client_open(h, 0) != ESP_OK) {
@@ -628,11 +595,6 @@ static void prov_selftest(void)
         esp_http_client_cleanup(h);
     }
 
-    /*
-     * ---- 2) uri 校验的单元检查 ----
-     * 上一版自检只测了 GET，把"wss:// 被判非法"这个 bug 漏过去了，
-     * 所以这里把边界情况直接列出来打日志。
-     */
     static const struct { const char *u; bool want; } cases[] = {
         {"wss://test.o431.dpdns.org/api/camera/upload?token=o431-cam-token", true},
         {"ws://192.168.1.10:5555/api/camera/upload?token=x", true},
@@ -648,7 +610,6 @@ static void prov_selftest(void)
                  (got == cases[i].want) ? "OK" : "!! 不符");
     }
 
-    /* ---- 3) POST /save 用非法地址：应 400，且不能落盘 ---- */
     {
         char out[192] = {0};
         int st = selftest_post("/save",
@@ -658,7 +619,6 @@ static void prov_selftest(void)
                  st, (st == 400) ? "OK" : "!! 不符", out);
     }
 
-    /* ---- 4) POST /save 用合法地址：应 200，随后设备会重启 ---- */
     {
         o431_config_t cfg;
         config_load(&cfg);
@@ -683,15 +643,13 @@ static void prov_selftest(void)
 }
 #endif
 
+// 进入配网模式（不返回）：开热点 + 配网页 + captive portal
 void prov_run(void)
 {
-    /* captive portal 会引来一堆杂七杂八的请求，把这几类日志降级免得刷屏 */
     esp_log_level_set("httpd_uri", ESP_LOG_ERROR);
     esp_log_level_set("httpd_txrx", ESP_LOG_ERROR);
     esp_log_level_set("httpd_parse", ESP_LOG_ERROR);
 
-    /* AP netif 通常已由 main.c 的 wifi_stack_init() 建好；这里只做兜底
-     * （注意 esp_netif_create_default_wifi_ap() 返回的是 netif 指针，不是 esp_err_t） */
     if (esp_netif_get_handle_from_ifkey("WIFI_AP_DEF") == NULL) {
         if (esp_netif_create_default_wifi_ap() == NULL) {
             ESP_LOGE(TAG, "创建 SoftAP netif 失败，重启重试");
@@ -704,7 +662,6 @@ void prov_run(void)
 
     prov_wifi_start_ap();
 
-    /* 先扫描：此时还没手机连上，占射频不会影响任何人 */
     scan_aps();
 
     set_captiveportal_uri();
@@ -729,12 +686,6 @@ void prov_run(void)
     ESP_LOGW(TAG, "  2. 浏览器打开:   http://192.168.4.1");
     ESP_LOGW(TAG, "  （没人连着热点超过 %d 分钟会自动重启重试）", PROV_IDLE_MS / 60000);
 
-    /*
-     * 只要还有手机连着热点就不重启 —— 用户多半正在填表。
-     * 一台都没连、持续空闲到 PROV_IDLE_MS 才重启：
-     *   - 没配过网：重启后仍然进配网（顺便刷新一次 AP/HTTP 服务）
-     *   - 配过网但连不上路由器：重启后会再去连一次真实 WiFi
-     */
     int64_t idle_since = esp_timer_get_time();
     while (true) {
         vTaskDelay(pdMS_TO_TICKS(1000));

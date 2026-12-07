@@ -1,6 +1,7 @@
 #include "mqtt_uplink.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "esp_log.h"
@@ -9,8 +10,18 @@
 #include "esp_timer.h"
 #include "mqtt_client.h"
 #include "telemetry_frame.h"
+#include "uart_bridge.h"
 
 static const char *TAG = "o431_mqtt";
+
+// 生成设备 ID：WiFi STA MAC 后 3 字节小写 hex
+void o431_device_id(char out[8])
+{
+    uint8_t mac[6] = {0};
+
+    esp_read_mac(mac, ESP_MAC_WIFI_STA);
+    snprintf(out, 8, "%02x%02x%02x", mac[3], mac[4], mac[5]);
+}
 
 #define TOPIC_MAX      96
 #define MQTT_OUT_BUF   4096
@@ -24,6 +35,7 @@ static char s_topic_status[TOPIC_MAX];
 static char s_topic_ack[TOPIC_MAX];
 static char s_topic_cmd[TOPIC_MAX];
 
+// 按前缀 + MAC 构建各 MQTT 主题
 static void build_topics(const o431_config_t *cfg)
 {
     uint8_t mac[6] = {0};
@@ -47,6 +59,7 @@ static void build_topics(const o431_config_t *cfg)
     (void)dev;
 }
 
+// 发布在线/离线状态（retain）
 static void publish_status(bool online)
 {
     if (s_client == NULL) {
@@ -56,6 +69,7 @@ static void publish_status(bool online)
     esp_mqtt_client_publish(s_client, s_topic_status, msg, 0, 1, 1);
 }
 
+// 发布指令回执 JSON
 static void publish_ack(const char *cmd, bool ok)
 {
     if (s_client == NULL) {
@@ -67,12 +81,7 @@ static void publish_ack(const char *cmd, bool ok)
     esp_mqtt_client_publish(s_client, s_topic_ack, buf, 0, 1, 0);
 }
 
-/*
- * 极简 JSON 字段提取（只处理 "key":"value" 这种简单字符串）。
- *
- * 为什么不用 cJSON：IDF v6.1 把 json 组件移出核心了，为一个 cmd 字段引
- * 第三方组件不值当；指令格式就是 {"cmd":"reboot"}，自己解析足够。
- */
+// 极简 JSON 提取："key":"value" 字符串字段
 static bool json_get_string(const char *json, const char *key, char *out, size_t outsz)
 {
     char pat[48];
@@ -107,11 +116,202 @@ static bool json_get_string(const char *json, const char *key, char *out, size_t
     return i > 0;
 }
 
-/* 指令：目前只做 reboot / ping，后续加新指令在这里扩展 */
+// 找到 "key": 后面的值起点（跳过空白）
+static const char *json_value_ptr(const char *json, const char *key)
+{
+    char pat[48];
+
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+
+    const char *p = strstr(json, pat);
+    if (p == NULL) {
+        return NULL;
+    }
+    p += strlen(pat);
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') {
+        p++;
+    }
+    if (*p != ':') {
+        return NULL;
+    }
+    p++;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') {
+        p++;
+    }
+    return p;
+}
+
+// 提取数字字段
+static bool json_get_number(const char *json, const char *key, double *out)
+{
+    const char *p = json_value_ptr(json, key);
+    char *end = NULL;
+
+    if (p == NULL) {
+        return false;
+    }
+    const double v = strtod(p, &end);
+    if (end == p) {
+        return false;
+    }
+    *out = v;
+    return true;
+}
+
+// 提取整数字段
+static bool json_get_int(const char *json, const char *key, int32_t *out)
+{
+    double v = 0;
+
+    if (!json_get_number(json, key, &v)) {
+        return false;
+    }
+    *out = (int32_t)v;
+    return true;
+}
+
+// 提取布尔字段
+static bool json_get_bool(const char *json, const char *key, bool *out)
+{
+    const char *p = json_value_ptr(json, key);
+
+    if (p == NULL) {
+        return false;
+    }
+    if (strncmp(p, "true", 4) == 0) {
+        *out = true;
+        return true;
+    }
+    if (strncmp(p, "false", 5) == 0) {
+        *out = false;
+        return true;
+    }
+    if (*p == '1') {
+        *out = true;
+        return true;
+    }
+    if (*p == '0') {
+        *out = false;
+        return true;
+    }
+    return false;
+}
+
+// opcode -> 指令名字符串
+static const char *opcode_name(uint8_t opcode)
+{
+    switch (opcode) {
+    case O431_CMD_SET_BODY_TEMP:
+        return "body_threshold";
+    case O431_CMD_MANUAL_ALARM:
+        return "manual_alarm";
+    case O431_CMD_SET_TIME:
+        return "set_time";
+    case O431_CMD_SET_BRIGHTNESS:
+        return "set_brightness";
+    case O431_CMD_SET_THEME:
+        return "set_theme";
+    case O431_CMD_BUZZER_TEST:
+        return "buzzer_test";
+    case O431_CMD_SET_RATE:
+        return "set_rate";
+    case O431_CMD_QUERY_SETTINGS:
+        return "query_settings";
+    default:
+        return "unknown";
+    }
+}
+
+// 转发 STM32 ACK 到 MQTT ack 主题
+void o431_mqtt_publish_stm32_ack(uint16_t seq, uint8_t opcode, uint8_t status,
+                                 int32_t value0, int32_t value1)
+{
+    if (s_client == NULL) {
+        return;
+    }
+
+    char buf[192];
+    snprintf(buf, sizeof(buf),
+             "{\"ack\":\"%s\",\"ok\":%s,\"seq\":%u,\"op\":%u,\"status\":%u,"
+             "\"value0\":%ld,\"value1\":%ld}",
+             opcode_name(opcode), status == O431_ACK_OK ? "true" : "false", (unsigned)seq,
+             (unsigned)opcode, (unsigned)status, (long)value0, (long)value1);
+    esp_mqtt_client_publish(s_client, s_topic_ack, buf, 0, 1, 0);
+}
+
+// 转发指令给 STM32；失败时补一个本地 ack
+static void forward_or_ack(const char *cmd, uint8_t opcode, int32_t arg0, int32_t arg1)
+{
+    if (o431_bridge_send_cmd(opcode, arg0, arg1) < 0) {
+        publish_ack(cmd, false);
+    }
+}
+
+// 解析 apply_settings 并逐项下发
+static void handle_apply_settings(const char *json)
+{
+    double low = 36.0;
+    double high = 37.2;
+    bool sent = false;
+
+    if (json_get_number(json, "bodyTempLowC", &low) &&
+        json_get_number(json, "bodyTempHighC", &high)) {
+        const int32_t lo = (int32_t)(low * 100.0 + 0.5);
+        const int32_t hi = (int32_t)(high * 100.0 + 0.5);
+
+        if (lo >= 3000 && hi <= 4500 && lo < hi) {
+            if (o431_bridge_send_cmd(O431_CMD_SET_BODY_TEMP, lo, hi) > 0) {
+                sent = true;
+            }
+        }
+    }
+
+    int32_t brightness = 0;
+
+    if (json_get_int(json, "brightness", &brightness)) {
+        if (brightness < 0) {
+            brightness = 0;
+        }
+        if (brightness > 100) {
+            brightness = 100;
+        }
+        if (o431_bridge_send_cmd(O431_CMD_SET_BRIGHTNESS, brightness, 0) > 0) {
+            sent = true;
+        }
+    }
+
+    char theme[16];
+
+    if (json_get_string(json, "theme", theme, sizeof(theme))) {
+        const int32_t dark = (strcmp(theme, "dark") == 0) ? 1 : 0;
+
+        if (o431_bridge_send_cmd(O431_CMD_SET_THEME, dark, 0) > 0) {
+            sent = true;
+        }
+    }
+
+    char gas_mode[16];
+
+    if (json_get_string(json, "gasInputMode", gas_mode, sizeof(gas_mode))) {
+        bool active_low = true;
+        (void)json_get_bool(json, "gasDoActiveLow", &active_low);
+        const int32_t do_mode = (strcmp(gas_mode, "do") == 0) ? 1 : 0;
+
+        if (o431_bridge_send_cmd(O431_CMD_SET_GAS_MODE, do_mode,
+                                 active_low ? 1 : 0) > 0) {
+            sent = true;
+        }
+    }
+
+    if (!sent) {
+        publish_ack("apply_settings", false);
+    }
+}
+
+// 处理下行指令：reboot/ping 本地执行，其余转发 STM32
 static void handle_cmd(const char *data, int len)
 {
-    /* esp-mqtt 给的 data 不是 NUL 结尾的，先拷一份 */
-    char buf[256];
+    char buf[512];
     const size_t n = ((size_t)len < sizeof(buf) - 1) ? (size_t)len : sizeof(buf) - 1;
 
     memcpy(buf, data, n);
@@ -133,11 +333,94 @@ static void handle_cmd(const char *data, int len)
     }
     if (strcmp(cmd, "ping") == 0) {
         publish_ack("ping", true);
-    } else {
-        publish_ack(cmd, false);
+        return;
     }
+
+    if (strcmp(cmd, "body_threshold") == 0 || strcmp(cmd, "set_body_temp") == 0) {
+        double low = 36.0;
+        double high = 37.2;
+
+        (void)json_get_number(buf, "lowC", &low);
+        (void)json_get_number(buf, "highC", &high);
+
+        const int32_t lo = (int32_t)(low * 100.0 + 0.5);
+        const int32_t hi = (int32_t)(high * 100.0 + 0.5);
+
+        if (lo < 3000 || hi > 4500 || lo >= hi) {
+            publish_ack(cmd, false);
+            return;
+        }
+        forward_or_ack(cmd, O431_CMD_SET_BODY_TEMP, lo, hi);
+        return;
+    }
+
+    if (strcmp(cmd, "manual_alarm") == 0) {
+        bool on = true;
+        int32_t seconds = 10;
+
+        (void)json_get_bool(buf, "on", &on);
+        (void)json_get_int(buf, "seconds", &seconds);
+        if (seconds <= 0 || seconds > 600) {
+            seconds = 10;
+        }
+        forward_or_ack(cmd, O431_CMD_MANUAL_ALARM, on ? 1 : 0, seconds);
+        return;
+    }
+
+    if (strcmp(cmd, "set_brightness") == 0) {
+        int32_t value = 95;
+
+        (void)json_get_int(buf, "value", &value);
+        if (value < 0) {
+            value = 0;
+        }
+        if (value > 100) {
+            value = 100;
+        }
+        forward_or_ack(cmd, O431_CMD_SET_BRIGHTNESS, value, 0);
+        return;
+    }
+
+    if (strcmp(cmd, "set_theme") == 0) {
+        bool dark = false;
+        char theme[16];
+
+        if (!json_get_bool(buf, "dark", &dark) &&
+            json_get_string(buf, "theme", theme, sizeof(theme))) {
+            dark = (strcmp(theme, "dark") == 0);
+        }
+        forward_or_ack(cmd, O431_CMD_SET_THEME, dark ? 1 : 0, 0);
+        return;
+    }
+
+    if (strcmp(cmd, "buzzer_test") == 0) {
+        int32_t seconds = 3;
+
+        (void)json_get_int(buf, "seconds", &seconds);
+        if (seconds < 0) {
+            seconds = 0;
+        }
+        if (seconds > 60) {
+            seconds = 60;
+        }
+        forward_or_ack(cmd, O431_CMD_BUZZER_TEST, seconds, 0);
+        return;
+    }
+
+    if (strcmp(cmd, "query_settings") == 0) {
+        forward_or_ack(cmd, O431_CMD_QUERY_SETTINGS, 0, 0);
+        return;
+    }
+
+    if (strcmp(cmd, "apply_settings") == 0) {
+        handle_apply_settings(buf);
+        return;
+    }
+
+    publish_ack(cmd, false);
 }
 
+// MQTT 事件回调
 static void mqtt_event_handler(void *arg, esp_event_base_t base, int32_t event_id, void *data)
 {
     (void)arg;
@@ -172,6 +455,7 @@ static void mqtt_event_handler(void *arg, esp_event_base_t base, int32_t event_i
     }
 }
 
+// 启动 MQTT 客户端并订阅 cmd 主题
 void o431_mqtt_uplink_start(const o431_config_t *cfg)
 {
     if (cfg == NULL) {
@@ -225,6 +509,7 @@ bool o431_mqtt_connected(void)
     return s_connected;
 }
 
+// 按帧类型发布到 thermal（QoS0）/ env（QoS1）
 int o431_mqtt_publish_frame(uint8_t type, const uint8_t *frame, size_t len)
 {
     if (s_client == NULL || !s_connected) {
@@ -236,10 +521,10 @@ int o431_mqtt_publish_frame(uint8_t type, const uint8_t *frame, size_t len)
 
     if (type == O431_FRAME_TYPE_THERMAL) {
         topic = s_topic_thermal;
-        qos = 0; /* 热成像可丢，走 QoS0 降延迟 */
+        qos = 0;
     } else if (type == O431_FRAME_TYPE_ENV) {
         topic = s_topic_env;
-        qos = 1; /* 环境数据低频、要可靠 */
+        qos = 1;
     } else {
         return -2;
     }

@@ -1,19 +1,6 @@
-/*
- * O431 application overlay for the SkyStar STM32F407VET6 core board.
- *
- * 2.0 寸屏幕扩展板（ST7789V2 240x320 + FT6336），POGO 直连核心板，
- * 引脚见 doc/STM32F407引脚分配.md §2.4：
- *
- *   SPI1_SCK  = PA5
- *   SPI1_MOSI = PB5    （屏为单向写入，没有 MISO）
- *   LCD_CS    = PE14
- *   LCD_DC    = PD14
- *   LCD_RST   = PE1
- *   背光 PWM  = PB8    （TIM10_CH1）
- *
- * 另外保留 AP3216C 环境光/接近/红外传感器的软件 I2C：
- *   SCL = PD10, SDA = PE13, 地址 = 0x1E
- */
+// O431 应用 overlay（SkyStar STM32F407VET6 核心板 + 2.0 寸屏扩展板，引脚分配见 doc/STM32F407引脚分配.md §2.4）
+// 屏 SPI1：SCK=PA5 MOSI=PB5（只写无 MISO） CS=PE14 DC=PD14 RST=PE1；背光 PWM=PB8（TIM10_CH1）
+// AP3216C 软件 I2C：SCL=PD10 SDA=PE13 地址 0x1E
 
 #include <zephyr/dt-bindings/adc/adc.h>
 #include <zephyr/dt-bindings/display/panel.h>
@@ -23,38 +10,25 @@
 #include <zephyr/dt-bindings/pwm/pwm.h>
 
 / {
-	/*
-	 * 板载用户按键 KEY1 = PA0（低电平按下，内部上拉）。
-	 * 这里只声明引脚，按键处理在 src/main.cpp 里轮询：
-	 * 单击 = 切换屏幕配色（浅色/深色），和屏右上角的按钮等价。
-	 */
+	// 3 键低电平按下：KEY1=PA0 切主题，KEY2=PE8 手动报警/静音，KEY3=PC13 亮度/熄屏
+	// KEY1 板载，KEY2/KEY3 扩展板经 POGO；PC13 属 RTC/LSE 域驱动弱，只作输入并开内部上拉
 	zephyr,user {
 		key1-gpios = <&gpioa 0 (GPIO_PULL_UP | GPIO_ACTIVE_LOW)>;
-		/* MQ-5 可燃气体：载板 R7/R8 分压后的模拟量 → PA1 = ADC1_IN1 */
+		key2-gpios = <&gpioe 8 (GPIO_PULL_UP | GPIO_ACTIVE_LOW)>;
+		key3-gpios = <&gpioc 13 (GPIO_PULL_UP | GPIO_ACTIVE_LOW)>;
+		// MQ-5：载板 R7/R8 分压后模拟量 → PA1 = ADC1_IN1
 		io-channels = <&adc1 1>;
-		/* 有源蜂鸣器：PD12 → R9 100Ω → AO3400A 栅极，高电平响 */
+		// 有源蜂鸣器：PD12 → R9 100Ω → AO3400A 栅极，高电平响
 		buzzer-gpios = <&gpiod 12 GPIO_ACTIVE_HIGH>;
 	};
 
 	chosen {
-		/* LVGL 集成通过 zephyr,display 找到要渲染的显示设备。
-		 * 触摸不走 Zephyr 的 input 子系统，由本工程的
-		 * src/hardware/ft6336 驱动直接读寄存器并建 LVGL indev，
-		 * 所以不需要 zephyr,touch。 */
+		// LVGL 经 zephyr,display 找显示设备；触摸由 ft6336 驱动直接读寄存器建 LVGL indev
 		zephyr,display = &st7789v;
 	};
 
-	/*
-	 * 屏幕背光。用 pwm-leds 描述，应用侧通过 LED API 调亮度：
-	 *   LED_DT_SPEC_GET(DT_NODELABEL(backlight)) + led_set_brightness_dt()
-	 * 周期 100000 ns = 10 kHz，高于人眼可感知的闪烁范围。
-	 *
-	 * 极性：这块屏的背光电路是**低电平点亮**（背光使能经过倒相/PMOS），
-	 * 所以用 PWM_POLARITY_INVERTED —— 亮度 N% 对应引脚「低电平占 N%」，
-	 * 即 95% 亮度 = 95% 时间点亮。
-	 * 如果换成高电平点亮的背光电路，要改回 PWM_POLARITY_NORMAL，
-	 * 否则亮度会反过来（0 最亮、100 最暗）。
-	 */
+	// 背光：pwm-leds，应用侧用 LED API 调亮度；周期 100000ns=10kHz
+	// 此屏背光低电平点亮，故用 PWM_POLARITY_INVERTED；换高电平点亮背光要改回 NORMAL
 	lcd_backlight: lcd-backlight {
 		compatible = "pwm-leds";
 
@@ -63,13 +37,13 @@
 		};
 	};
 
-	/* ST7789V 面板：4 线 SPI（MIPI DBI Type C） */
+	// ST7789V 面板：4 线 SPI（MIPI DBI Type C）
 	mipi_dbi: mipi-dbi {
 		compatible = "zephyr,mipi-dbi-spi";
 		spi-dev = <&spi1>;
 		dc-gpios = <&gpiod 14 GPIO_ACTIVE_HIGH>;
 		reset-gpios = <&gpioe 1 GPIO_ACTIVE_LOW>;
-		/* 只有 SCK/MOSI 两根线，读操作全部裁掉 */
+		// 只有 SCK/MOSI 两根线，读操作全部裁掉
 		write-only;
 		#address-cells = <1>;
 		#size-cells = <0>;
@@ -78,14 +52,8 @@
 			compatible = "sitronix,st7789v";
 			reg = <0>;
 			mipi-max-frequency = <20000000>;
-			/*
-			 * 横屏使用：这块 2.0" 屏原生是 240x320 竖屏，装机时转了 90°。
-			 * 靠 MADCTL 的 MV(0x20)|MX(0x40) 做行列交换，控制器寻址空间就变成
-			 * 320 列 x 240 行，所以这里 width/height 也要跟着反过来写。
-			 * 如果实际画面上下颠倒或左右镜像，把 mdac 换成下面之一：
-			 *   0xA0 = MV|MY      0xE0 = MV|MX|MY
-			 * （0xC0 = MX|MY 是竖屏 180°，不是横屏，别用）
-			 */
+			// 原生 240x320 竖屏装机转了 90°，MADCTL MV|MX 做行列交换，width/height 反过来写
+			// 画面上下颠倒/左右镜像时把 mdac 换成 0xA0(MV|MY) 或 0xE0(MV|MX|MY)；0xC0 是竖屏 180°
 			width = <320>;
 			height = <240>;
 			x-offset = <0>;
@@ -94,22 +62,10 @@
 			gctrl = <0x35>;
 			vrhs = <0x12>;
 			vdvs = <0x20>;
-			/*
-			 * 横屏，画面顺时针旋转 180°：MV|MY = 0xA0。
-			 * 四个旋转角度的组合是 0x00(0°) / 0x60(90°) / 0xC0(180°竖屏) /
-			 * 0xA0(270°)，0x60 与 0xA0 是同一横屏下的两个 180° 方向。
-			 * 注意 0xE0(MV|MX|MY) 是**镜像**不是旋转，别用。
-			 */
+			// 横屏画面顺时针 180°：MV|MY=0xA0；0x60 与 0xA0 是同一横屏两个方向，0xE0 是镜像不是旋转
 			mdac = <0xA0>;
 			gamma = <0x01>;
-			/*
-			 * RGB_565X = 「字节交换的 16 位 RGB565」。
-			 * 8 位 SPI 上 ST7789V 要求每个像素高字节在前，而普通
-			 * RGB565 在内存里是小端序（低字节在前），直接用会出现
-			 * 颜色不对 + 字体抗锯齿边缘变成彩色的毛边。声明成 565X
-			 * 之后 LVGL 会直接按 RGB565_SWAPPED 渲染，一次到位。
-			 * （COLMOD 寄存器两者相同，见 st7789v_get_colmod。）
-			 */
+			// RGB_565X = 字节交换的 RGB565：8 位 SPI 要求每像素高字节在前，LVGL 按 RGB565_SWAPPED 渲染
 			pixel-format = <PANEL_PIXEL_FORMAT_RGB_565X>;
 			lcm = <0x2c>;
 			porch-param = [0c 0c 00 33 33];
@@ -123,7 +79,7 @@
 		};
 	};
 
-	/* 软件 I2C：AP3216C 环境光/接近/红外传感器 */
+	// 软件 I2C：AP3216C 环境光/接近/红外传感器
 	i2cgpio: i2c-gpio {
 		compatible = "gpio-i2c";
 		status = "okay";
@@ -138,19 +94,8 @@
 			reg = <0x1e>;
 		};
 
-		/*
-		 * 触摸控制器 FT6336（与 AP3216C 共用这条软件 I2C，地址 0x38），
-		 * 驱动在本工程的 src/hardware/ft6336（直接读写寄存器 + 建 LVGL
-		 * indev），这里只描述总线、地址和中断脚。
-		 *
-		 * 中断脚 TP_INT = PE2。复位脚在扩展板上与 LCD_RST(PE1) 共用，
-		 * 由上面 mipi-dbi 的 reset-gpios 负责，这里不重复声明，免得两个
-		 * 驱动抢同一个 GPIO。
-		 *
-		 * 坐标轴映射（原来写在这里的 swapped-x-y 等）已经搬进
-		 * ft6336.h 的 Mapping 结构：本屏控制器原生就是竖屏，三个开关默认
-		 * 全关；换屏或换贴装方向时在那里改，比 devicetree 好理解。
-		 */
+		// 触摸 FT6336（与 AP3216C 共用软件 I2C，地址 0x38），驱动在 src/hardware/ft6336
+		// 中断脚 TP_INT=PE2；复位脚与 LCD_RST(PE1) 共用由 mipi-dbi 负责；坐标映射在 ft6336.h 的 Mapping
 		ft6336: touch@38 {
 			compatible = "focaltech,ft6336";
 			reg = <0x38>;
@@ -159,97 +104,46 @@
 	};
 };
 
-/*
- * 屏专用 SPI1：只有 SCK / MOSI，CS 走 GPIO（PE14）。
- *
- * DMA：STM32F407 的 SPI1 请求在 DMA1 上映射为
- *   SPI1_TX → Stream 3 / Channel 3
- *   SPI1_RX → Stream 2 / Channel 3      （RM0090 表 42）
- * cells 顺序是 <控制器 流 请求通道 通道配置 FIFO>；Zephyr 的 stm32 SPI 驱动
- * 只有在 tx 和 rx 两个通道都存在时才会走 DMA（spi_stm32.c: use_dma 要求两者
- * 都不为 NULL），所以即使本屏只写不读，也把 rx 一起声明上。
- * 8 位传输是 STM32_DMA_PERIPH_TX/RX 组合的默认宽度，无需额外指定。
- */
+// 屏专用 SPI1：只有 SCK/MOSI，CS 走 GPIO（PE14）
+// SPI1 DMA 映射：TX→DMA1 Stream3/Channel3，RX→Stream2/Channel3（RM0090 表 42）；
+// 只有 tx+rx 都声明才走 DMA，故即使只写不读也把 rx 一起声明
 &spi1 {
 	pinctrl-0 = <&spi1_sck_pa5 &spi1_mosi_pb5>;
 	pinctrl-names = "default";
 	cs-gpios = <&gpioe 14 GPIO_ACTIVE_LOW>;
-	/*
-	 * 注意：这里**不要**加 dmas / dma-names。
-	 * 实测在 F407 上开 SPI DMA 后 st7789v 的初始化命令发不出去：SPI 驱动的
-	 * wait_dma_rx_tx_done() 等 1s 超时后返回 -EAGAIN，屏直接不亮。
-	 * 想再试 DMA 的话记得配合示波器/逻辑分析仪验证 SP1 请求映射与 IRQ，
-	 * 别在没验证的情况下开。
-	 */
+	// 不要加 dmas/dma-names：实测 F407 开 SPI DMA 后 st7789v 初始化命令发不出去（等 1s 超时 -EAGAIN）
 	status = "okay";
 };
 
-/*
- * WS2812 灯带：SPI2 的 MOSI 作单线数据，用上游 led_strip 驱动
- * （worldsemi,ws2812-spi，实现在 Zephyr drivers/led_strip/ws2812_spi.c）。
- *
- * 接线（P1 排针，引脚表 v3.2 里这两脚原标空闲）：
- *   PB15（P1-27，SPI2_MOSI）→ WS2812 DIN，外加共地（灯带唯一必须的信号线）
- *   PB13（P1-25，SPI2_SCK） → 不接灯带，留作逻辑分析仪测试点
- *   （WS2812 单线自时钟，只按 DIN 电平解码，SCK 与片选都不参与。）
- * 5V 灯带由灯带自己的 5V 供电，数据是 3.3V 电平：多数灯带直接能认，
- * 不稳时在 DIN 串 330Ω 或加上拉/电平转换，驱动侧不做电平处理。
- *
- * 编码与时序（决定 spi-max-frequency / bits-per-symbol / 两个 frame 值）：
- *   WS2812 每个数据位 1.25µs（±600ns）：'1' 高电平 550~850ns，'0' 高电平 200~500ns。
- *   F407 的 SPI2 挂 APB1 = 42MHz，分频只有 2 的幂，驱动取「≤ 请求值的最大档」
- *   （spi_stm32.c 的 br 循环），请求 5250000 正好命中 42/8 = 5.25MHz。
- *   每个数据位用 6 个 SPI bit 表示：周期 = 6/5.25MHz = 1.143µs ✓（1.25µs±600ns 内）
- *     '1' = 0b111000：T1H = 3bit = 571ns ✓，T1L = 3bit = 571ns ✓（450~750）
- *     '0' = 0b110000：T0H = 2bit = 381ns ✓，T0L = 4bit = 762ns ✓（650~950）
- *   常规的 8bit/位编码在 5.25MHz 下凑不出合法 '0'（2H+6L 的 T0L = 1143ns 超 950ns），
- *   所以 bits-per-symbol = 6，走驱动的通用打包路径（非 8bit 快速路径）。
- *
- * 故意不开 DMA：spi1 已实测 F407 开 SPI DMA 后屏初始化失败（见上）；本 spi2 的
- * DT 也从未声明 dmas，走轮询路径，帧内字节间隔远小于 50µs 的复位门限，不丢码。
- *
- * reset-delay = 280µs：经典 WS2812 约 50µs 即锁存，但 WS2812B-V5/2020 这类要
- * 280µs 才认复位；对老型号多等无副作用（锁存后继续拉低只是空等）。
- */
+// WS2812 灯带：SPI2 MOSI 作单线数据，上游 led_strip 驱动（worldsemi,ws2812-spi）
+// 接线：PB15(P1-27)→DIN，PB13(P1-25) 留逻辑分析仪测试点；5V 供电、3.3V 数据电平
+// 6bit/位编码：'1'=0b111000、'0'=0b110000；5.25MHz=42/8；reset-delay=280µs 兼容 WS2812B-V5
 &spi2 {
 	pinctrl-0 = <&spi2_sck_pb13 &spi2_mosi_pb15>;
 	pinctrl-names = "default";
-	/* 没有 cs-gpios：单线协议不需要片选 */
+	// 单线协议不需要片选
 	status = "okay";
 
 	led_strip: ws2812@0 {
 		compatible = "worldsemi,ws2812-spi";
 		reg = <0>;
-		spi-max-frequency = <5250000>;   /* APB1 42MHz / 8 = 5.25MHz，见上 */
+		spi-max-frequency = <5250000>;   // APB1 42MHz / 8 = 5.25MHz
 		bits-per-symbol = <6>;
-		spi-one-frame = <0x38>;          /* 0b111000 */
-		spi-zero-frame = <0x30>;         /* 0b110000 */
-		/* 载板 v1 是单颗 WS2812B；外接灯带时按实际灯珠数改 */
-		chain-length = <1>;
-		/* WS2812 线上顺序是 GRB */
+		spi-one-frame = <0x38>;          // 0b111000
+		spi-zero-frame = <0x30>;         // 0b110000
+		// 载板 4 颗 WS2812 模块，同一状态色
+		chain-length = <4>;
+		// WS2812 线上顺序 GRB
 		color-mapping = <LED_COLOR_ID_GREEN LED_COLOR_ID_RED LED_COLOR_ID_BLUE>;
 		reset-delay = <280>;
 	};
 };
 
-/*
- * AHT20 温湿度传感器：硬件 I2C1（PB6 = SCL，PB7 = SDA）。
- *
- * 引脚文档里 I2C1 是留给 MLX90642 热阵列的（地址 0x33），AHT20 在 0x38，
- * 两者地址不冲突，可以挂同一条总线。AHT20 模块（GY-AHT20 之类）一般自带
- * 4.7k 上拉；如果用的是裸芯片，记得外接上拉到 3.3V。
- *
- * 驱动在本工程的 src/hardware/aht20（自己实现协议），
- * devicetree 这边只需要总线 + 地址。
- */
+// AHT20 温湿度：硬件 I2C1（PB6=SCL，PB7=SDA），地址 0x38；模块一般自带 4.7k 上拉
 &i2c1 {
 	pinctrl-0 = <&i2c1_scl_pb6 &i2c1_sda_pb7>;
 	pinctrl-names = "default";
-	/*
-	 * 引脚文档 §2.3 给这条总线定的速率是 400kHz（MLX90642 要 4Hz 出帧，
-	 * 100kHz 带宽不够），AHT20 也支持 400kHz。如果实际用杜邦线接 AHT20
-	 * 跑不稳，先降到 100000 排查。
-	 */
+	// 400kHz：MLX90642 需 4Hz 出帧（100kHz 带宽不够），AHT20 也支持；杜邦线不稳先降 100000 排查
 	clock-frequency = <400000>;
 	status = "okay";
 
@@ -258,28 +152,16 @@
 		reg = <0x38>;
 	};
 
-	/*
-	 * MLX90642 热阵列（32x24 像素）。
-	 *
-	 * 从机地址：数据手册 Table 19 说明 7 位地址存在 EEPROM 0x11FE 里，
-	 * 出厂默认 0x66；只有把它写成 0x00 时器件才改响应 0x33。引脚文档里
-	 * 写的 0x33 是上一代 MLX90640 的固定地址。驱动会先试 0x66 再试 0x33，
-	 * 所以这里用默认值即可。
-	 *
-	 * 与 AHT20（0x38）同挂 I2C1：数据手册 §4.4 表 25 要求 400kHz 以上才能
-	 * 在 8Hz 下满帧读取（100kHz 只够 4Hz），总线速率已按此设置。
-	 */
+	// MLX90642 热阵列（32x24）：出厂默认 0x66，EEPROM 0x11FE 写成 0x00 才改响应 0x33
+	// 0x33 是上一代 MLX90640 固定地址；驱动先试 0x66 再试 0x33，故用默认值即可
 	mlx90642: mlx90642@66 {
 		compatible = "melexis,mlx90642";
 		reg = <0x66>;
 	};
 };
 
-/*
- * 板间遥测：USART2 (PD5 TX / PD6 RX) -> ESP32-CAM UART2 (GPIO13 RX / GPIO14 TX)
- * 460800 8N1；一帧热成像 1549 字节约 34ms，2Hz 热阵列 + 2Hz 环境数据足够。
- * 对端不在线也只是发不出去，不影响本机 UI/传感器。
- */
+// 板间遥测：USART2 (PD5 TX / PD6 RX) -> ESP32-CAM UART2，460800 8N1
+// 一帧热成像 1549 字节约 34ms；对端不在线也不影响本机 UI/传感器
 &usart2 {
 	status = "okay";
 	current-speed = <460800>;
@@ -287,7 +169,7 @@
 	pinctrl-names = "default";
 };
 
-/* 背光 PWM：PB8 = TIM10_CH1 */
+// 背光 PWM：PB8 = TIM10_CH1
 &timers10 {
 	st,prescaler = <0>;
 	status = "okay";
@@ -299,15 +181,8 @@
 	};
 };
 
-/*
- * MQ-5 可燃气体传感器：模拟量走 PA1 = ADC1_IN1（载板 SCH-06）。
- *
- * 信号已由载板 R7/R8 = 10k/20k 分压到 0~3.33V，ADC 侧直接量；
- * 换算（V_B、Rs、ppm）在 src/hardware/gas/mq5.cpp。
- *
- * 载板 v1 未贴 LM393 比较器（DNP），PA2/GAS_DO 不引出，所以这里只开 ADC。
- * 时钟：APB2 = 84MHz，预分频 4 → ADCCLK 21MHz（F407 上限 36MHz）。
- */
+// MQ-5：模拟量走 PA1 = ADC1_IN1（载板 SCH-06，R7/R8=10k/20k 分压到 0~3.33V）
+// 载板 v1 未贴 LM393 比较器（DNP），只开 ADC；APB2=84MHz 预分频 4 → ADCCLK 21MHz
 &adc123_common {
 	st,adc-prescaler = <4>;
 	status = "okay";
@@ -320,15 +195,13 @@
 	#size-cells = <0>;
 	status = "okay";
 
-	/*
-	 * 通道配置节点：没有它 adc_channel_setup_dt() 会返回 -ENOTSUP(-134)，
-	 * Zephyr 4.x 的 adc_sequence_init_dt() 依赖它来取增益/参考/采样时间。
-	 */
+	// 通道配置节点：缺它 adc_channel_setup_dt() 返回 -ENOTSUP(-134)
 	channel@1 {
 		reg = <1>;
 		zephyr,gain = "ADC_GAIN_1";
 		zephyr,reference = "ADC_REF_INTERNAL";
-		zephyr,acquisition-time = <ADC_ACQ_TIME_DEFAULT>;
+		// MQ-5 分压后源阻抗约 6.7kΩ，采样时间 56 周期（约 2.7µs）让采样电容充分建立
+		zephyr,acquisition-time = <ADC_ACQ_TIME(ADC_ACQ_TIME_TICKS, 56)>;
 		zephyr,resolution = <12>;
 	};
 };

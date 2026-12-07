@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import { thermalColor, THERMAL_SIZE } from '../lib/telemetry'
 import type { ThermalReading, VisionBox } from '../types'
@@ -13,6 +13,8 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{ wsState: ['open' | 'closed']; toggleVision: [] }>()
+
+const hasFall = computed(() => props.detections.some((d) => d.label === 'fall'))
 
 const frameUrl = ref('')
 const wsState = ref<'idle' | 'open' | 'closed'>('idle')
@@ -31,6 +33,7 @@ offscreen.width = THERMAL_SIZE.cols
 offscreen.height = THERMAL_SIZE.rows
 const offCtx = offscreen.getContext('2d')
 
+// 建立视频 WebSocket
 function connect() {
   const proto = window.location.protocol === 'https:' ? 'wss' : 'ws'
   const socket = new WebSocket(`${proto}://${window.location.host}/api/camera/live`)
@@ -65,6 +68,7 @@ function connect() {
 }
 
 /* 视频以 object-fit: contain 显示，叠加层按 4:3 内容区居中 */
+// 按 4:3 计算叠加层内容区
 function contentRect(canvas: HTMLCanvasElement) {
   const aspect = 4 / 3
   const scale = Math.min(canvas.width / aspect, canvas.height)
@@ -73,6 +77,7 @@ function contentRect(canvas: HTMLCanvasElement) {
   return { x: (canvas.width - w) / 2, y: (canvas.height - h) / 2, w, h }
 }
 
+// 准备画布并适配 DPR
 function prepare(canvas: HTMLCanvasElement): CanvasRenderingContext2D | null {
   const frame = frameEl.value
   if (!frame) return null
@@ -90,6 +95,7 @@ function prepare(canvas: HTMLCanvasElement): CanvasRenderingContext2D | null {
   return ctx
 }
 
+// 绘制热成像伪彩叠加
 function drawThermal() {
   const canvas = canvasEl.value
   if (!canvas) return
@@ -129,6 +135,7 @@ function colorFor(label: string): string {
   return '#2ecc71'
 }
 
+// 绘制 YOLO 检测框
 function drawDetections() {
   const canvas = boxesEl.value
   if (!canvas) return
@@ -166,6 +173,7 @@ function drawDetections() {
   }
 }
 
+// 重绘热成像与检测框
 function redraw() {
   drawThermal()
   drawDetections()
@@ -210,6 +218,7 @@ onBeforeUnmount(() => {
         >
           <span class="knob"></span>
         </button>
+        <span v-if="visionEnabled && hasFall" class="fall-alert">跌倒</span>
         <span v-if="visionEnabled" class="vision-stat">
           {{ detections.length }} 目标 · {{ Math.round(visionMs) }}ms
         </span>
@@ -337,5 +346,22 @@ onBeforeUnmount(() => {
 .tag.open {
   color: #2ecc71;
   opacity: 1;
+}
+
+.fall-alert {
+  color: #fff;
+  background: #e05353;
+  border-radius: 999px;
+  padding: 0.08rem 0.5rem;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  animation: fallPulse 1s ease-in-out infinite;
+}
+
+@keyframes fallPulse {
+  50% {
+    opacity: 0.55;
+  }
 }
 </style>

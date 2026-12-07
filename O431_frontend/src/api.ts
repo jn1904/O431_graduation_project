@@ -1,5 +1,21 @@
-import type { CameraStatus, DeviceStatus, Recording, VisionStatus } from './types'
+import type {
+  AlarmEvent,
+  CameraStatus,
+  DeviceInfo,
+  DeviceStatus,
+  Recording,
+  Settings,
+  VisionStatus,
+} from './types'
 
+// 把 device 拼进查询串，无设备时原样返回
+function withDevice(path: string, device?: string): string {
+  if (!device) return path
+  const sep = path.includes('?') ? '&' : '?'
+  return `${path}${sep}device=${encodeURIComponent(device)}`
+}
+
+// 读取 JSON 响应，非 2xx 时抛错
 async function unwrap<T>(res: Response): Promise<T> {
   if (!res.ok) {
     let message = `HTTP ${res.status} ${res.statusText}`
@@ -19,6 +35,7 @@ async function unwrap<T>(res: Response): Promise<T> {
   return (await res.json()) as T
 }
 
+// 读取二进制响应，204 返回 null
 async function unwrapBlob(res: Response): Promise<Blob | null> {
   if (res.status === 204) return null
   if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`)
@@ -26,18 +43,20 @@ async function unwrapBlob(res: Response): Promise<Blob | null> {
 }
 
 export const cameraApi = {
-  latestFrame(): Promise<Blob | null> {
-    return fetch('/api/camera/latest', { cache: 'no-store' }).then(unwrapBlob)
+  latestFrame(device?: string): Promise<Blob | null> {
+    return fetch(withDevice('/api/camera/latest', device), { cache: 'no-store' }).then(
+      unwrapBlob,
+    )
   },
 
-  status(): Promise<CameraStatus> {
-    return fetch('/api/camera/status', { cache: 'no-store' }).then((r) =>
+  status(device?: string): Promise<CameraStatus> {
+    return fetch(withDevice('/api/camera/status', device), { cache: 'no-store' }).then((r) =>
       unwrap<CameraStatus>(r),
     )
   },
 
-  async startRecording(name: string): Promise<void> {
-    const res = await fetch('/api/recordings/start', {
+  async startRecording(name: string, device?: string): Promise<void> {
+    const res = await fetch(withDevice('/api/recordings/start', device), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name }),
@@ -45,8 +64,10 @@ export const cameraApi = {
     await unwrap<unknown>(res)
   },
 
-  stopRecording(): Promise<Recording> {
-    return fetch('/api/recordings/stop', { method: 'POST' }).then((r) => unwrap<Recording>(r))
+  stopRecording(device?: string): Promise<Recording> {
+    return fetch(withDevice('/api/recordings/stop', device), { method: 'POST' }).then((r) =>
+      unwrap<Recording>(r),
+    )
   },
 
   listRecordings(): Promise<Recording[]> {
@@ -58,9 +79,15 @@ export const cameraApi = {
   },
 }
 
+export const devicesApi = {
+  list(): Promise<DeviceInfo[]> {
+    return fetch('/api/devices', { cache: 'no-store' }).then((r) => unwrap<DeviceInfo[]>(r))
+  },
+}
+
 export const deviceApi = {
-  status(): Promise<DeviceStatus> {
-    return fetch('/api/device/status', { cache: 'no-store' }).then((r) =>
+  status(device?: string): Promise<DeviceStatus> {
+    return fetch(withDevice('/api/device/status', device), { cache: 'no-store' }).then((r) =>
       unwrap<DeviceStatus>(r),
     )
   },
@@ -72,20 +99,56 @@ export const deviceApi = {
       body: JSON.stringify({ device, cmd }),
     }).then((r) => unwrap<unknown>(r))
   },
+
+  alarm(device: string, on: boolean, seconds: number): Promise<unknown> {
+    return fetch('/api/device/alarm', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ device, on, seconds }),
+    }).then((r) => unwrap<unknown>(r))
+  },
+}
+
+export const eventsApi = {
+  list(limit = 100, type?: string): Promise<AlarmEvent[]> {
+    const params = new URLSearchParams({ limit: String(limit) })
+    if (type) params.set('type', type)
+    return fetch(`/api/events?${params.toString()}`, { cache: 'no-store' }).then((r) =>
+      unwrap<AlarmEvent[]>(r),
+    )
+  },
+
+  remove(id: number): Promise<void> {
+    return fetch(`/api/events/${id}`, { method: 'DELETE' }).then((r) => unwrap<void>(r))
+  },
+}
+
+export const settingsApi = {
+  get(): Promise<Settings> {
+    return fetch('/api/settings', { cache: 'no-store' }).then((r) => unwrap<Settings>(r))
+  },
+
+  update(patch: Partial<Settings>): Promise<Settings> {
+    return fetch('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    }).then((r) => unwrap<Settings>(r))
+  },
 }
 
 export const visionApi = {
-  status(): Promise<VisionStatus> {
-    return fetch('/api/vision/status', { cache: 'no-store' }).then((r) =>
+  status(device?: string): Promise<VisionStatus> {
+    return fetch(withDevice('/api/vision/status', device), { cache: 'no-store' }).then((r) =>
       unwrap<VisionStatus>(r),
     )
   },
 
-  setEnabled(enabled: boolean): Promise<VisionStatus> {
+  setEnabled(enabled: boolean, device?: string): Promise<VisionStatus> {
     return fetch('/api/vision/enable', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ enabled }),
+      body: JSON.stringify({ enabled, device }),
     }).then((r) => unwrap<VisionStatus>(r))
   },
 }

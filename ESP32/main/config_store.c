@@ -21,7 +21,7 @@ static const char *TAG = "o431_cfg";
 #define KEY_MQTT_PFX   "mqtt_pfx"
 #define KEY_BOOT_CNT   "boot_cnt"
 
-/* 读一个字符串键；不存在或为空时把 def 拷进 out。 */
+// 读一个字符串键；不存在或为空时用 def 兜底
 static void load_str(nvs_handle_t h, const char *key, char *out, size_t outsz,
                      const char *def)
 {
@@ -34,6 +34,7 @@ static void load_str(nvs_handle_t h, const char *key, char *out, size_t outsz,
     out[outsz - 1] = '\0';
 }
 
+// 从 NVS 读取配置，缺失字段用默认值兜底
 void config_load(o431_config_t *cfg)
 {
     if (cfg == NULL) {
@@ -41,7 +42,6 @@ void config_load(o431_config_t *cfg)
     }
     memset(cfg, 0, sizeof(*cfg));
 
-    /* 先给所有字段兜底默认值 */
     snprintf(cfg->ws_uri, sizeof(cfg->ws_uri), "%s", O431_DEFAULT_WS_URI);
     snprintf(cfg->mqtt_host, sizeof(cfg->mqtt_host), "%s", O431_DEFAULT_MQTT_HOST);
     cfg->mqtt_port = O431_DEFAULT_MQTT_PORT;
@@ -72,6 +72,7 @@ void config_load(o431_config_t *cfg)
              cfg->ws_uri, cfg->mqtt_host, (unsigned)cfg->mqtt_port, cfg->mqtt_prefix);
 }
 
+// 写配置到 NVS
 bool config_save(const o431_config_t *cfg)
 {
     if (cfg == NULL) {
@@ -121,6 +122,7 @@ bool config_save(const o431_config_t *cfg)
     return true;
 }
 
+// NVS 里是否存过非空 WiFi 名称
 bool config_has_wifi(void)
 {
     nvs_handle_t h;
@@ -134,6 +136,7 @@ bool config_has_wifi(void)
     return (err == ESP_OK && tmp[0] != '\0');
 }
 
+// 清掉全部配置
 void config_erase(void)
 {
     nvs_handle_t h;
@@ -154,6 +157,7 @@ void config_erase(void)
     ESP_LOGW(TAG, "配置已清空（WiFi 变空，下次启动进配网）");
 }
 
+// 校验相机 WS 地址格式（ws:// 或 wss://，且带主机）
 bool config_uri_valid(const char *uri)
 {
     if (uri == NULL) {
@@ -172,18 +176,19 @@ bool config_uri_valid(const char *uri)
     return host[0] != '\0' && host[0] != '/';
 }
 
+// 校验 MQTT 主机名（只接受主机名/IP，不接受 scheme）
 bool config_mqtt_host_valid(const char *host)
 {
     if (host == NULL || host[0] == '\0') {
         return false;
     }
-    /* 只接受主机名/IP，不接受带 scheme 的写法（避免 mqtt://mqtt://...） */
     if (strstr(host, "://") != NULL) {
         return false;
     }
     return true;
 }
 
+// 上电计数 +1 并返回新值
 int config_boot_count_inc(void)
 {
     nvs_handle_t h;
@@ -201,6 +206,7 @@ int config_boot_count_inc(void)
     return (int)v;
 }
 
+// 上电计数清零
 void config_boot_count_clear(void)
 {
     nvs_handle_t h;

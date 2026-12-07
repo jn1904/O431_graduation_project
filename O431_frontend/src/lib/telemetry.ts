@@ -1,17 +1,6 @@
 import type { EnvReading, ThermalReading, TelemetryFrame } from '../types'
 
-/*
- * 统一遥测帧（shared/telemetry/telemetry_frame.h）：
- *   0    魔数 'O' (0x4F)
- *   1    版本 0x01
- *   2    类型：0x01 视频 / 0x02 热成像 / 0x03 环境
- *   3    标志
- *   4    会话 ID（u16 小端）
- *   6    时间戳 ms（u32 小端）
- *   10   负载长度（u16 小端）
- *   12   负载
- *   12+N 校验和（前 12+N 字节 XOR）
- */
+// 统一遥测帧：魔数0x4F+版本+类型(0x01视频/0x02热成像/0x03环境)+标志+会话ID+时间戳ms+负载长度+负载+XOR校验和
 const MAGIC = 0x4f
 const HEADER_LEN = 12
 const TYPE_THERMAL = 0x02
@@ -21,6 +10,7 @@ const THERMAL_ROWS = 24
 const THERMAL_PIXELS = THERMAL_COLS * THERMAL_ROWS
 const INVALID_RAW = 0xcaa6
 
+// 解析并校验遥测帧
 export function decodeFrame(buf: ArrayBuffer): TelemetryFrame | null {
   if (buf.byteLength < HEADER_LEN + 1) return null
 
@@ -48,6 +38,7 @@ export function decodeFrame(buf: ArrayBuffer): TelemetryFrame | null {
   return null
 }
 
+// 解析热成像负载
 function decodeThermal(buf: ArrayBuffer, session: number, timestampMs: number): ThermalReading {
   const view = new DataView(buf)
   const values = new Int16Array(THERMAL_PIXELS)
@@ -73,6 +64,7 @@ function decodeThermal(buf: ArrayBuffer, session: number, timestampMs: number): 
   return { kind: 'thermal', session, timestampMs, values, minC: min, maxC: max, validPixels: valid }
 }
 
+// 解析环境负载
 function decodeEnv(buf: ArrayBuffer, session: number, timestampMs: number): EnvReading {
   const view = new DataView(buf)
   const p = HEADER_LEN
@@ -85,6 +77,9 @@ function decodeEnv(buf: ArrayBuffer, session: number, timestampMs: number): EnvR
     humidityRh: view.getUint16(p + 2, true) / 100,
     gasRaw: view.getUint16(p + 4, true),
     buzzer: view.getUint8(p + 6) !== 0,
+    alarmState: view.getUint8(p + 7),
+    gasInvalid: view.getUint8(p + 8) !== 0,
+    gasDigital: view.getUint8(p + 9) !== 0,
   }
 }
 
@@ -100,6 +95,7 @@ const STOPS: [number, [number, number, number]][] = [
   [1.0, [255, 250, 210]],
 ]
 
+// 按 ironbow 色带取伪彩颜色
 export function thermalColor(celsius: number): [number, number, number] {
   const t = Math.min(1, Math.max(0, (celsius - THERMAL_MIN_C) / (THERMAL_MAX_C - THERMAL_MIN_C)))
 

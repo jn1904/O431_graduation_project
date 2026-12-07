@@ -82,8 +82,8 @@ topic read o431/#
 | `<prefix>/<dev>/thermal` | 设备 → 后端 | 统一帧 `0x02`（1549 B） | 0 | 0 | 热成像走 QoS0：可丢，降延迟 |
 | `<prefix>/<dev>/env` | 设备 → 后端 | 统一帧 `0x03`（25 B） | 1 | 0 | 环境数据要可靠 |
 | `<prefix>/<dev>/status` | 设备 → 后端 | `{"online":true}` | 1 | **1** | 上线发 true；掉线靠 LWT 发 false |
-| `<prefix>/<dev>/ack` | 设备 → 后端 | `{"ack":"ping","ok":true,"uptimeMs":12345}` | 1 | 0 | 指令执行回执 |
-| `<prefix>/<dev>/cmd` | 后端 → 设备 | `{"cmd":"reboot"}` / `{"cmd":"ping"}` | 1 | 0 | 下发给设备的指令 |
+| `<prefix>/<dev>/ack` | 设备 → 后端 | `{"ack":"ping","ok":true,...}`；STM32 ACK 为 `{"ack":"manual_alarm","ok":true,"seq":..,"value0":..}` | 1 | 0 | 指令执行回执 |
+| `<prefix>/<dev>/cmd` | 后端 → 设备 | `reboot` / `ping` / `manual_alarm` / `body_threshold` / `set_brightness` / `set_theme` / `buzzer_test` / `apply_settings` | 1 | 0 | 下发给设备的指令 |
 
 统一帧定义见 [`MLX90642帧格式.md`](./MLX90642帧格式.md)，三端共用
 [`shared/telemetry/telemetry_frame.h`](../shared/telemetry/telemetry_frame.h)：
@@ -110,7 +110,8 @@ topic read o431/#
 | 发送缓冲 | `buffer.out_size = 4096`（够 1549 B 帧 + 头部） |
 | LWT | `status` = `{"online":false}`，QoS1，retain |
 | 上线 | 订阅 `<prefix>/<dev>/cmd`，发布 `{"online":true}` retaine |
-| 指令 | `reboot` → 回执后重启；`ping` → 回执；未知指令回 `{"ok":false}` |
+| 指令 | `reboot` / `ping` 本地处理；体温阈值、手动报警、亮度、主题、蜂鸣器自检转发给 STM32（UART 统一帧 `0x04`），STM32 回 `0x05` 后转 MQTT `ack`；`apply_settings` 由后端保存设置/上线补发时使用 |
+| 校时 | NTP 同步后经 UART2 发 `SET_TIME`（UTC + 时区分钟），每 10 分钟和 F407 重启时补发 |
 
 数据来源：[`uart_bridge.c`](../ESP32/main/uart_bridge.c) 从 UART2 收 F407 的字节流，
 用 `o431_frame_scan()` 切帧 → 补会话号（F407 时间戳回跳就自增）→ 差分更新校验和
@@ -146,6 +147,7 @@ UART2 引脚：**ESP32 GPIO13(RX) ← F407 PD5(TX)，GPIO14(TX) → F407 PD6(RX)
 | [`models/MqttSubscriber.{h,cc}`](../O431_backend/models/MqttSubscriber.cc) | libmosquitto 后台线程：订阅 `thermal/env/status/ack`（可选 `video`），解析统一帧 → 喂服务 → 广播；断线 1→15 s 退避；提供 `publishCommand()` |
 | [`models/LiveHub.{h,cc}`](../O431_backend/models/LiveHub.h) | 进程内观众登记表（camera / telemetry 各一份），WS 与 MQTT 共用，MQTT 收到的帧可以推给浏览器 WS 订阅者 |
 | [`controllers/DeviceController.{h,cc}`](../O431_backend/controllers/DeviceController.cc) | `POST /api/device/cmd` 下发指令、`GET /api/device/status` 查看 MQTT 状态与最近 status/ack |
+| [`controllers/SettingsController.{h,cc}`](../O431_backend/controllers/SettingsController.cc) | `GET/PUT /api/settings`、`POST /api/device/alarm`；设备上线时由 MqttSubscriber 补发 `apply_settings` |
 
 **环境变量**（都有默认值）：
 

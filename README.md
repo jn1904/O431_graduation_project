@@ -53,11 +53,17 @@ AHT20 / AP3216C ───────┘          │ 2.0" 屏(SPI1) + 触摸(FT
 | 信号 | F407 | ESP32-CAM | 说明 |
 |---|---|---|---|
 | F407 TX → ESP32 RX | PD5（USART2_TX） | GPIO13（UART2 RX） | 460800 8N1，必须共地 |
-| F407 RX ← ESP32 TX | PD6（USART2_RX） | GPIO14（UART2 TX） | 只上行时可不接 |
+| F407 RX ← ESP32 TX | PD6（USART2_RX） | GPIO14（UART2 TX） | 下行指令 / 校时 / ACK 必需 |
 | GND | GND | GND | 必须共地 |
 
 帧格式在 [`shared/telemetry/telemetry_frame.h`](shared/telemetry/telemetry_frame.h)
 统一维护（STM32 组帧、ESP32 转发、后端 `TelemetryFrame.h` 解析三处一致）。
+
+**下行指令 / 校时**：ESP32 通过同一条 UART2 往 STM32 发统一帧 `0x04`（CMD），
+STM32 回 `0x05`（ACK）。已实现：体温阈值、手动报警、NTP 校时、屏幕亮度、主题、
+蜂鸣器自检、查询设置。ESP32 优先走 NTP；失败时用 `http://www.baidu.com/` 的
+`Date` 响应头兜底，时间有效后发 `SET_TIME`，之后每 10 分钟以及检测到 F407 重启
+（时间戳回跳）时补发；时区默认 UTC+8。
 主机端交叉校验：
 
 ```bash
@@ -69,6 +75,7 @@ g++ -std=c++17 -I shared/telemetry -I O431_backend/models \
 
 | 文档 | 内容 |
 |---|---|
+| [`doc/README.md`](doc/README.md) | **开发注意事项**：接线、协议、构建、联调踩坑（代码注释的详细版） |
 | [`doc/硬件配置总览.md`](doc/硬件配置总览.md) | **以代码为准**的硬件/接口总览（引脚、总线、帧格式、差异清单） |
 | [`doc/STM32F407引脚分配.md`](doc/STM32F407引脚分配.md) | 引脚分配 v3.2（已按实现校正） |
 | [`doc/MLX90642帧格式.md`](doc/MLX90642帧格式.md) | 传感器原始帧 + 线上统一帧，含示意图与生成脚本 |
@@ -126,8 +133,8 @@ g++ -std=c++17 -I shared/telemetry -I O431_backend/models \
 
 ## O431_backend
 
-Drogon + SQLite 后端。既提供任务管理 REST CRUD，也承担相机帧汇聚、录像落盘、
-热成像遥测解码、WebSocket 实时转发，以及可选的 YOLO 检测桥。
+Drogon + SQLite 后端。既提供任务管理 REST CRUD，也承担相机帧汇聚、**自动分段录像**、
+热成像遥测解码与归档、WebSocket 实时转发、**报警事件与留存清理**，以及可选的 YOLO 检测桥。
 
 ### 构建 / 运行
 
@@ -163,12 +170,12 @@ cmake --build build -j
 | POST | `/api/camera/frame` | ESP32 上传一帧 JPEG（需 `X-Auth-Token`） |
 | GET | `/api/camera/latest` | 最新一帧 JPEG |
 | GET | `/api/camera/status` | 在线状态 / fps / 录制状态 |
-| POST | `/api/recordings/start` | 开始录制，body 可选 `{"name":"..."}` |
-| POST | `/api/recordings/stop` | 停止录制 |
-| GET | `/api/recordings` | 录像列表 |
-| GET | `/api/recordings/{id}` | 单个录像信息 |
-| GET | `/api/recordings/{id}/video` | 录像文件（支持 Range 分段请求） |
-| DELETE | `/api/recordings/{id}` | 删除录像 |
+| POST | `/api/recordings/start` | 开始/恢复自动分段录像，body 可选 `{"name":"..."}` |
+| POST | `/api/recordings/stop` | 停止当前分段（同步转码 + 入库） |
+| GET | `/api/recordings` | 分段列表（`kind=video|alarm`、`pinned`、`eventId`、起止时间） |
+| GET | `/api/recordings/{id}` | 单个分段信息 |
+| GET | `/api/recordings/{id}/video` | 分段文件（支持 Range 分段请求） |
+| DELETE | `/api/recordings/{id}` | 删除分段 |
 
 **热成像遥测**
 
@@ -177,12 +184,40 @@ cmake --build build -j
 | GET | `/api/thermal/latest` | 最新一帧（原样返回统一帧格式，含 12 字节头） |
 | GET | `/api/thermal/status` | 在线 / fps / 会话 ID / 最新环境数据（别名 `/api/telemetry/status`） |
 
+**存储 / 报警事件**
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/storage/status` | 留存策略、磁盘余量、清理统计、遥测计数 |
+| GET | `/api/events?limit=200&type=fall\|gas` | 报警事件列表（可按类型过滤） |
+| GET | `/api/events/{id}` | 单个事件 |
+| GET | `/api/events/{id}/snapshot` | 报警瞬间的相机 JPEG |
+| GET | `/api/events/{id}/thermal` | 报警瞬间的热成像原始帧 |
+| DELETE | `/api/events/{id}` | 删除事件及其关联录像/快照 |
+
 **设备控制（指令走 MQTT）**
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | POST | `/api/device/cmd` | `{"device":"3f2a1c","cmd":"ping"}` → 发布到 `<prefix>/<dev>/cmd` |
-| GET | `/api/device/status` | MQTT 连接状态 + 最近一次设备 status / ack |
+| POST | `/api/device/alarm` | 手动报警 `{"device":"aaa111","on":true,"seconds":10}` → ESP32 → STM32 蜂鸣器 |
+| GET | `/api/device/status?device=aaa111` | 指定设备的 MQTT status / ack |
+| GET | `/api/devices` | 多设备列表（实时画面/遥测/在线状态） |
+
+**多设备（第一阶段）**：ESP32 在相机 WebSocket 上带
+`device=<WiFi MAC 后 3 字节>`；后端按设备分别维护 `CameraService` /
+`ThermalService` / `VisionService`，`/api/camera/*`、`/api/thermal/*`、
+`/api/vision/*`、`/api/device/status` 都支持 `?device=`。前端侧边栏有设备选择器。
+录像/事件/设置目前仍共享：录像文件名和名称带 `[device]` 前缀，设置下发目标是当前
+选中设备（值本身仍共享）。旧固件（不带 device）归到 `default`，重新烧录后才会
+使用 MAC 设备 ID。
+
+**设备设置**
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/settings` | 当前设置（体温阈值 / 亮度 / 主题 / 气体阈值） |
+| PUT | `/api/settings` | 保存并下发；设备离线时保存，上线后自动补发 |
 
 **视觉检测（可选）**
 
@@ -276,7 +311,12 @@ yolo/.yolo/bin/python yolo/detector_service.py --device cpu   # 无 GPU 时
 （默认 0；关闭时后端不向检测服务发任何请求）。
 
 前端：「实时监控 → 实时视频」标题栏右侧的 **YOLO** 开关；开启后视频上叠加检测框
-（跌倒红 / 躺卧黄 / 站立、正常绿），并在事件流里记录跌倒告警的出现与解除。
+（跌倒红 / 躺卧黄 / 站立、正常绿），有 fall 目标时标题栏显示红色「跌倒」徽标。
+
+后端会把连续 2 帧 fall（约 0.4 s）确认成一次 **跌倒事件**，写入 `alarm_events`
+（`type=fall`，含检测框/置信度、帧数、相机 JPEG 和热成像快照），并在 3 秒无 fall 后结束。
+事件同样参与录像片段 pin 和长期留存。前端「事件日志」页左侧显示后端历史（可按跌倒/气体过滤），
+右侧保留浏览器实时事件流。
 
 ### 设备模拟器
 
@@ -296,7 +336,16 @@ python3 tools/sim_device.py --once          # 只发一帧，快速验证
 |---|---|---|
 | `O431_PORT` | `5555` | HTTP / WebSocket 监听端口 |
 | `O431_DB` | `./tasks.db` | SQLite 数据库文件路径 |
-| `O431_RECORDINGS_DIR` | `./recordings` | 录像目录 |
+| `O431_RECORDINGS_DIR` | `./recordings` | 录像目录（报警快照在 `events/`） |
+| `O431_DATA_DIR` | `./data` | 热成像 / 环境归档目录 |
+| `O431_VIDEO_RETENTION_HOURS` | `24` | 普通录像保留小时数 |
+| `O431_TELEMETRY_RETENTION_DAYS` | `7` | 热成像 / 环境归档保留天数 |
+| `O431_ALARM_RETENTION_DAYS` | `0` | 报警事件保留天数，`0` = 永久 |
+| `O431_ALARM_QUOTA_GB` | `0` | 报警片段总配额（GB，`0` = 不限） |
+| `O431_DISK_MIN_FREE_PCT` | `10` | 磁盘最低剩余百分比 |
+| `O431_RECORDING_SEGMENT_SEC` | `600` | 自动录像分段秒数（最小 30） |
+| `O431_RECORD_AUTO` | `1` | 启动后自动分段录像 |
+| `O431_ALARM_PRE_SEC` / `O431_ALARM_POST_SEC` | `30` / `60` | 报警前后保护的录像窗口 |
 | `O431_CAM_TOKEN` | `o431-cam-token` | 相机 / 遥测上传鉴权 token |
 | `O431_FFMPEG` | `ffmpeg` | ffmpeg 可执行文件路径 |
 | `O431_MQTT_HOST` | `127.0.0.1` | MQTT broker 地址 |
@@ -324,8 +373,18 @@ CREATE TABLE tasks (
 ```
 
 录像元数据由 `RecordingRepository` 单独建表（recordings：name / file /
-frame_count / fps / size_bytes / duration_ms / created_at）。录制产物先落 `.mjpeg`，
-停止时调 ffmpeg 转 H.264 `.mp4`；**转码失败则保留 `.mjpeg` 作为兜底**。
+frame_count / fps / size_bytes / duration_ms / created_at / **started_at_ms /
+ended_at_ms / kind / pinned / event_id**）。录像按 `O431_RECORDING_SEGMENT_SEC`
+自动分段，先落 `.mjpeg`，切段后由后台线程调 ffmpeg 转 H.264 `.mp4`
+（**转码失败则保留 `.mjpeg`**）。
+
+报警事件表 `alarm_events` 记录类型 / 等级 / 起止时间 / 环境快照 / 热成像与相机
+快照文件；与事件保护窗口重叠的录像分段 `pinned=1`，普通留存不会删除。
+
+**留存策略**：普通录像 1 天、热成像/环境归档 7 天、报警事件长期保留（可配置），
+启动及每 10 分钟清理一次，磁盘余量低于阈值时先删最旧普通录像、再删最旧事件。
+遥测归档按小时写入 `$O431_DATA_DIR/{thermal,env}/YYYYMMDD-HH.bin`，每条
+`u64 wallMs | u16 session | u32 tsMs | u16 len | payload`。
 
 ---
 
@@ -358,8 +417,8 @@ npm run preview
 |---|---|
 | `views/MonitorView.vue` | 实时监控：视频 + 热成像伪彩叠加 + YOLO 检测框 + 传感器侧栏 |
 | `views/RecordingsView.vue` | 录像回放：录制控制、录像列表、播放与删除 |
-| `views/EventsView.vue` | 事件日志（摄像头/遥测/MQTT/气体/跌倒告警） |
-| `views/SettingsView.vue` | 主题、默认叠加开关、气体阈值说明、数据源状态 |
+| `views/EventsView.vue` | 后端事件历史（气体/手动/跌倒 + 快照，可按类型过滤）+ 浏览器实时事件流 |
+| `views/SettingsView.vue` | 主题、默认叠加开关、气体阈值说明、**体温阈值 / 亮度 / 设备主题 / 手动报警**、数据源状态 |
 | `components/VideoPanel.vue` | WebSocket 视频渲染 + Canvas 热成像/检测框叠加 |
 | `components/MjpegPlayer.vue` | 录像播放（MJPEG / MP4） |
 | `components/SensorPanel.vue` | 环境温湿度、热成像最高温、MQ-5 气体、MQTT 状态 |
@@ -388,7 +447,7 @@ C++17 Zephyr 应用：F407 主控固件，LVGL v9 仪表盘 + 6 路自研驱动�
 | [`src/hardware/mlx90642`](STM32/src/hardware/mlx90642) | I2C1 | MLX90642 32×24 热阵列（0x66；SA 接地时 0x33），16 位块读，独立采样线程 |
 | [`src/hardware/gas`](STM32/src/hardware/gas) | ADC1_IN1（PA1） | MQ-5 可燃气体：载板 R7/R8 分压，Rs→ppm 幂律估算（默认常数未标定，见 `mq5.h`） |
 | [`src/hardware/buzzer`](STM32/src/hardware/buzzer) | GPIO（PD12） | 有源蜂鸣器：载板 AO3400A 低边、高电平响；气体报警联动（≥200 ppm 连续 / 50~200 ppm 断续） |
-| 上游 `led_strip`（无自研目录） | SPI2（PB15 → DIN，PB13 测试点） | WS2812 灯带：`worldsemi,ws2812-spi`，编码/接线见 overlay `&spi2` 注释；控制台 `led_strip fill ws2812@0 ff0000 8` 联调 |
+| 上游 `led_strip`（无自研目录）+ [`src/hardware/ws2812`](STM32/src/hardware/ws2812) | SPI2（PB15 → DIN） | WS2812 状态灯：正常绿 / 预警黄呼吸 / 报警红闪；控制台 `led_strip` 命令可联调 |
 | [`src/ui`](STM32/src/ui) | — | 仪表盘页面 + 子集中文字体 |
 | [`src/telemetry`](STM32/src/telemetry) | USART2（PD5/PD6） | 板间遥测：热成像帧在 MLX 线程发、环境帧在 uiTick 发 |
 
@@ -402,8 +461,18 @@ C++17 Zephyr 应用：F407 主控固件，LVGL v9 仪表盘 + 6 路自研驱动�
 - 体温初检（热阵列最热像素，状态胶囊 + 参考区间）；
 - 气体报警（MQ-5 实测浓度与状态：<50 安全 / 50~200 预警 / ≥200 报警；未预热或未接时显示「无数据」）。
 
-**浅色 / 深色两套主题**可随时切换，两种入口等价：屏右上角按钮，或板载按键 **KEY1 = PA0**
+**浅色 / 深色两套主题**可随时切换，两种入口等价：屏右上角按钮，或按键 **KEY1 = PA0**
 （30 ms 轮询 + 消抖）。切换方式：换调色板指针 → 清页面 → 按新配色重建（30 ms 内生效）。
+
+扩展板三键（低电平按下，30 ms 轮询，短按/长按）：
+
+| 按键 | 引脚 | 短按 | 长按（≥1.5 s） |
+|---|---|---|---|
+| KEY1 | PA0 | 切换浅/深主题 | — |
+| KEY2 | PE8 | 手动报警开/关（10 s） | 蜂鸣器静音 5 分钟（自动恢复） |
+| KEY3 | PC13 | 循环亮度 25/50/75/95% | 熄屏 / 点亮 |
+
+顶栏时钟在收到 ESP32 校时后显示真实时间；未校时前显示开机计时。
 
 中文用 **lv_font_conv + Noto Sans SC** 生成子集字体（12 px / 20 px，仅含页面用字，
 共约 13 KB；相比 LVGL 自带全量 CJK 字体省约 290 KB）。
@@ -414,8 +483,9 @@ C++17 Zephyr 应用：F407 主控固件，LVGL v9 仪表盘 + 6 路自研驱动�
 |---|---|---|---|
 | LVGL 主循环 | `while` + `k_msleep(10)` | 10 ms | 所有 LVGL 调用都在主线程（LVGL 非线程安全） |
 | `uiTick` | LVGL timer | 500 ms | 读光感 + 气体（ADC）、按阈值驱动蜂鸣器、组数据、刷新仪表盘、心跳 LED |
-| `keyTick` | LVGL timer | 30 ms | KEY1 轮询 + 消抖 |
+| `keyTick` | LVGL timer | 30 ms | KEY1/KEY2/KEY3 轮询 + 消抖 + 短/长按 |
 | `themeTimerCb` | LVGL timer | 30 ms | 消费主题切换请求 |
+| 遥测 RX | 独立线程（prio 5，2 KB 栈） | 中断 → 20 ms 轮询 | USART2 收 CMD、应用设置、回 ACK |
 | MLX 采样 | 独立线程（prio 5，3 KB 栈） | ~400 ms | 读 1.5 KB 帧、算统计、互斥量快照 |
 | AHT20 采样 | 独立线程（prio 5，2 KB 栈） | 500 ms 一轮（含 80 ms 转换等待） | 上游 `sensor_sample_fetch` → 互斥量快照（fetch 是阻塞实现，不能进 LVGL 回调） |
 
@@ -446,7 +516,7 @@ west flash
 
 | 想改 | 位置 |
 |---|---|
-| 引脚 / 屏幕方向（MADCTL）/ 背光极性 / KEY1 | [`STM32/boards/skystar_stm32f407vet6.overlay`](STM32/boards/skystar_stm32f407vet6.overlay) |
+| 引脚 / 屏幕方向（MADCTL）/ 背光极性 / KEY1-KEY3 | [`STM32/boards/skystar_stm32f407vet6.overlay`](STM32/boards/skystar_stm32f407vet6.overlay) |
 | 背光默认亮度（0~100） | [`st7789.h`](STM32/src/hardware/st7789v2/st7789.h) 的 `kDefaultBrightness` |
 | 主题配色 | [`dashboard.cpp`](STM32/src/ui/dashboard.cpp) 的 `kLightPalette` / `kDarkPalette` |
 | 触摸坐标映射 | [`ft6336.h`](STM32/src/hardware/ft6336/ft6336.h) 的 `Mapping` |
@@ -539,8 +609,8 @@ ESP32/
 | 模块 | 状态 |
 |---|---|
 | MQTT broker | 可用：仓库内 mosquitto 配置 + 启动脚本（`0.0.0.0:1884`），端到端已验证 |
-| `O431_backend` | 可用：任务 CRUD、视频帧汇聚（HTTP + WebSocket）、录像落盘与转码、热成像/环境解码与转发、**MQTT 订阅 + 指令下发**、**YOLO 检测桥** |
-| `O431_frontend` | 可用：侧边栏四视图、实时视频 + 热成像伪彩叠加、YOLO 检测框、传感器/气体/事件展示、录制控制与录像回放、浅色/深色主题 |
-| `yolo` 检测服务 | 可用：跌倒 / 姿态双模型，HTTP `/infer`；需单独启动并占用 GPU（`--device cpu` 可回退），检测阈值需按现场校准 |
-| `STM32` 固件 | 可用：LVGL 仪表盘（浅色/深色主题、屏内按钮 + KEY1 切换）、ST7789V2 / FT6336 / AP3216C / MLX90642 / MQ-5 / 蜂鸣器六路自研 + AHT20（上游 sensor）、WS2812 灯带（上游 `led_strip`，shell 可测）、气体报警联动（本地、断网可用）、USART2 板间遥测上行；TF 卡待补 |
-| `ESP32` 固件 | 可用：网页配网（含 MQTT 五项）、相机 WS 推流、MQTT 遥测/指令、F407 帧解析；需实机联调 |
+| `O431_backend` | 可用：任务 CRUD、视频帧汇聚（HTTP + WebSocket）、**自动分段录像 + 转码**、热成像/环境解码与**按小时归档**、**气体/手动/跌倒事件 + 快照 + 片段保护**、**留存清理（1 天/7 天/长期）**、**设置持久化 + 下线补发**、**MQTT 订阅 + 指令下发**、**YOLO 检测桥 + 跌倒事件持久化** |
+| `O431_frontend` | 可用：侧边栏四视图、实时视频 + 热成像伪彩叠加、YOLO 检测框与跌倒徽标、**后端事件历史（含快照）**、传感器/气体展示、录制控制与录像回放、**设备设置（体温阈值 / 亮度 / 主题 / 手动报警）**、浅色/深色主题 |
+| `yolo` 检测服务 | 可用：跌倒 / 姿态双模型，HTTP `/infer`；跌倒事件经后端去抖后写入数据库；需单独启动并占用 GPU（`--device cpu` 可回退），检测阈值需按现场校准 |
+| `STM32` 固件 | 可用：LVGL 仪表盘（浅色/深色主题、屏内按钮 + 三键）、ST7789V2 / FT6336 / AP3216C / MLX90642 / MQ-5 / 蜂鸣器六路自研 + AHT20（上游 sensor）+ **WS2812 状态灯**（上游 `led_strip`，绿/黄/红）、气体报警联动（本地、断网可用）、**USART2 下行指令 / ACK / 校时**、**可配置体温阈值/亮度/主题**、**手动报警**；TF 卡待补 |
+| `ESP32` 固件 | 可用：网页配网（含 MQTT 五项）、相机 WS 推流、MQTT 遥测/指令、F407 帧解析、**STM32 下行转发 + ACK**、**NTP 校时下发**；需实机联调 |

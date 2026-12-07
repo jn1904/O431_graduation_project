@@ -1,11 +1,5 @@
 #!/usr/bin/env bash
-# ESP-IDF 环境脚本（与 zephyr-env.sh 对应）。
-#
-# 用法：
-#   source ./espidf-env.sh      # 之后可直接执行 idf.py ...
-#
-# 如果 ESP-IDF 不在默认位置，可以覆盖 IDF_PATH：
-#   IDF_PATH=/path/to/esp-idf source ./espidf-env.sh
+# ESP-IDF 环境脚本：source 后即可用 idf.py，可用 IDF_PATH 覆盖默认位置。
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
     echo "请用 source 运行：source $0" >&2

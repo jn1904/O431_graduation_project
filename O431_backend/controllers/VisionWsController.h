@@ -4,10 +4,7 @@
 
 namespace o431 {
 
-/*
- * YOLO 检测结果订阅端（浏览器）：/api/vision/live
- * 消息由 VisionService 通过 LiveHub::vision() 以文本 JSON 广播。
- */
+// YOLO 检测结果订阅端：/api/vision/live，消息由 LiveHub::vision() 文本 JSON 广播
 class VisionWsController : public drogon::WebSocketController<VisionWsController> {
   public:
     WS_PATH_LIST_BEGIN

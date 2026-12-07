@@ -18,6 +18,7 @@ long long nowMillis()
 
 }  // namespace
 
+// GET /api/hello：返回服务问候与时间戳
 void ApiController::hello(const HttpRequestPtr &req,
                           std::function<void(const HttpResponsePtr &)> &&callback)
 {
@@ -31,6 +32,7 @@ void ApiController::hello(const HttpRequestPtr &req,
     callback(HttpResponse::newHttpJsonResponse(body));
 }
 
+// GET /api/echo：回显 name 查询参数
 void ApiController::echo(const HttpRequestPtr &req,
                          std::function<void(const HttpResponsePtr &)> &&callback)
 {
@@ -46,6 +48,7 @@ void ApiController::echo(const HttpRequestPtr &req,
     callback(HttpResponse::newHttpJsonResponse(body));
 }
 
+// GET /api/health：健康检查
 void ApiController::health(const HttpRequestPtr &req,
                            std::function<void(const HttpResponsePtr &)> &&callback)
 {

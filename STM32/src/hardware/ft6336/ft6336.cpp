@@ -1,8 +1,5 @@
-/*
- * FocalTech FT6336 触摸驱动实现。
- *
- * SPDX-License-Identifier: Apache-2.0
- */
+// FocalTech FT6336 触摸驱动实现
+// SPDX-License-Identifier: Apache-2.0
 
 #include <ft6336.h>
 
@@ -17,11 +14,12 @@ namespace o431::ft6336 {
 
 namespace {
 
-/* devicetree 上的触摸节点：总线取父节点，地址取 reg */
+// devicetree 上的触摸节点：总线取父节点，地址取 reg
 const struct device *const kBus = DEVICE_DT_GET(DT_BUS(DT_NODELABEL(ft6336)));
 
-} /* namespace */
+} // namespace
 
+// 探一次 TD_STATUS，能读到即说明芯片在总线上应答
 int Touch::init()
 {
 	if (!device_is_ready(i2c_)) {
@@ -29,7 +27,6 @@ int Touch::init()
 		return -ENODEV;
 	}
 
-	/* 探一下：能读到 TD_STATUS 就说明芯片在总线上应答了 */
 	uint8_t status = 0;
 	int ret = i2c_reg_read_byte(i2c_, address_, kRegTdStatus, &status);
 
@@ -43,6 +40,7 @@ int Touch::init()
 	return 0;
 }
 
+// 读一次原始坐标与按下状态
 int Touch::readRaw(uint16_t *raw_x, uint16_t *raw_y, bool *pressed) const
 {
 	uint8_t status = 0;
@@ -53,7 +51,7 @@ int Touch::readRaw(uint16_t *raw_x, uint16_t *raw_y, bool *pressed) const
 	}
 
 	if ((status & kTouchPointsMask) == 0U) {
-		/* 没有触摸点，坐标保持上一次的值，只上报「松开」 */
+		// 无触摸点：坐标保持上次值，只上报「松开」
 		*pressed = false;
 		return 0;
 	}
@@ -72,6 +70,7 @@ int Touch::readRaw(uint16_t *raw_x, uint16_t *raw_y, bool *pressed) const
 	return 0;
 }
 
+// 读触摸点并应用坐标轴映射
 int Touch::read(Point *point)
 {
 	uint16_t raw_x = 0;
@@ -105,7 +104,7 @@ int Touch::read(Point *point)
 		y = static_cast<uint16_t>(mapping_.height - 1U - y);
 	}
 
-	/* 控制器偶尔会给出越界值，夹到屏幕范围内 */
+	// 控制器偶尔给出越界值，夹到屏幕范围内
 	if (mapping_.width > 0U && x >= mapping_.width) {
 		x = mapping_.width - 1U;
 	}
@@ -138,15 +137,12 @@ lv_indev_t *Touch::createLvglIndev()
 	return indev;
 }
 
+// LVGL 读取回调：读失败或无触摸点都当「松开」，松开不写坐标以保留最后按下点
 void Touch::lvglReadCallback(lv_indev_t *indev, lv_indev_data_t *data)
 {
 	auto *self = static_cast<Touch *>(lv_indev_get_user_data(indev));
 	Point point{};
 
-	/*
-	 * 读失败或没有触摸点都当「松开」。松开时不写坐标，LVGL 的 data 是
-	 * 复用的，这样能保留最后一个按下点，抬起事件仍然落在正确的位置上。
-	 */
 	if (self == nullptr || self->read(&point) != 0 || !point.pressed) {
 		data->state = LV_INDEV_STATE_RELEASED;
 		return;
@@ -157,7 +153,7 @@ void Touch::lvglReadCallback(lv_indev_t *indev, lv_indev_data_t *data)
 	data->state = LV_INDEV_STATE_PRESSED;
 }
 
-#endif /* CONFIG_LVGL */
+#endif // CONFIG_LVGL
 
 Touch &defaultTouch()
 {
@@ -166,4 +162,4 @@ Touch &defaultTouch()
 	return touch;
 }
 
-} /* namespace o431::ft6336 */
+} // namespace o431::ft6336

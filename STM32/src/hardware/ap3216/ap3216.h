@@ -1,15 +1,5 @@
-/*
- * AP3216C ambient light / proximity / IR sensor - minimal I2C driver.
- *
- * The chip is a plain register device (no device ID register):
- *   0x00 SYSTEM   mode control
- *   0x0A IR_DATA_L, 0x0B IR_DATA_H   (10-bit)
- *   0x0C ALS_DATA_L, 0x0D ALS_DATA_H (16-bit)
- *   0x0E PS_DATA_L, 0x0F PS_DATA_H   (10-bit)
- *
- * The bus is a Zephyr I2C controller (hardware I2C or "gpio-i2c" bit-bang),
- * so this driver does not care which one is used.
- */
+// AP3216C 环境光/接近/红外传感器最小 I2C 驱动（纯寄存器器件，无设备 ID）
+// SPDX-License-Identifier: Apache-2.0
 
 #ifndef O431_AP3216_H_
 #define O431_AP3216_H_
@@ -21,10 +11,10 @@
 
 namespace o431::ap3216 {
 
-/* Default 7-bit I2C address of the AP3216C. */
+// 默认 7 位 I2C 地址
 constexpr uint8_t kDefaultAddr = 0x1E;
 
-/* Register map. */
+// 寄存器表
 enum Reg : uint8_t {
     kRegSystem = 0x00,
     kRegIrLow = 0x0A,
@@ -35,7 +25,7 @@ enum Reg : uint8_t {
     kRegPsHigh = 0x0F,
 };
 
-/* SYSTEM register (0x00) values. */
+// SYSTEM 寄存器（0x00）取值
 enum SystemMode : uint8_t {
     kModePowerDown = 0x00,
     kModeAls = 0x01,
@@ -44,20 +34,14 @@ enum SystemMode : uint8_t {
     kModeReset = 0x04,
 };
 
-/* One measurement of all three channels. */
+// 三通道一次采样结果
 struct Sample {
-    uint16_t als; /* ambient light, 16-bit */
-    uint16_t ps;  /* proximity, 10-bit */
-    uint16_t ir;  /* infrared, 10-bit */
+    uint16_t als; // 环境光，16 位
+    uint16_t ps;  // 接近，10 位
+    uint16_t ir;  // 红外，10 位
 };
 
-/*
- * Minimal AP3216C driver bound to one I2C bus / address.
- *
- * Typical use:
- *     o431::ap3216::Driver sensor(i2c_dev, o431::ap3216::kDefaultAddr);
- *     if (sensor.init() == 0) { ... sensor.read(&sample); }
- */
+// 绑定一条 I2C 总线 + 地址的最小驱动
 class Driver {
 public:
     Driver(const struct device *i2c, uint8_t addr = kDefaultAddr)
@@ -65,14 +49,14 @@ public:
     {
     }
 
-    /* Reset the chip and start ALS + PS + IR conversions. */
+    // 复位芯片并启动 ALS + PS + IR 转换
     int init();
 
     int readAls(uint16_t *als);
     int readPs(uint16_t *ps);
     int readIr(uint16_t *ir);
 
-    /* Read all three channels in a single burst (0x0A..0x0F). */
+    // 一次 burst 读三个通道（0x0A..0x0F）
     int read(Sample *sample);
 
     const struct device *i2c() const
@@ -92,9 +76,9 @@ private:
     uint8_t addr_;
 };
 
-/* 用 devicetree 上的节点（DT_NODELABEL(ap3216c)）建一个实例 */
+// 用 devicetree 上的节点（DT_NODELABEL(ap3216c)）建一个实例
 Driver &defaultSensor();
 
-} /* namespace o431::ap3216 */
+} // namespace o431::ap3216
 
-#endif /* O431_AP3216_H_ */
+#endif // O431_AP3216_H_

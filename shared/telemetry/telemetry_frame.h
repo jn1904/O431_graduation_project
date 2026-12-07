@@ -1,31 +1,5 @@
-/*
- * O431 统一遥测帧格式 —— 设备 ↔ 后端唯一权威定义
- *
- * 本文件同时被三处使用，改这里就必须三处一起编译验证：
- *   1) STM32 固件（F407 组帧，C++）
- *   2) ESP32 固件（UART 收帧、转发，C）
- *   3) shared/telemetry/test_telemetry_frame.cc（主机端交叉校验）
- *
- * 与 O431_backend/models/TelemetryFrame.h 逐字节一致：
- *
- *   偏移  长度  字段
- *   0     1     魔数 'O' (0x4F)
- *   1     1     版本 0x01
- *   2     1     类型  0x01=视频JPEG  0x02=热成像  0x03=环境
- *   3     1     标志（保留，填 0）
- *   4     2     会话ID u16 小端
- *   6     4     时间戳 ms u32 小端（设备单调时钟）
- *   10    2     负载长度 u16 小端
- *   12    N     负载
- *   12+N  1     校验和（第 0..11+N 字节的 XOR）
- *
- * 负载：
- *   热成像（0x02）：32x24 = 768 个 int16 **大端**，单位 0.01 °C，行优先，共 1536 字节；
- *                   无效像素 0xCAA6。
- *   环境  （0x03）：o431_env_payload_t，12 字节，小端。
- *
- * SPDX-License-Identifier: Apache-2.0
- */
+// SPDX-License-Identifier: Apache-2.0
+// O431 统一遥测帧格式（设备↔后端唯一权威定义），帧布局见 .cache/comment-notes/shared-scripts.md
 #ifndef O431_TELEMETRY_FRAME_H_
 #define O431_TELEMETRY_FRAME_H_
 
@@ -45,6 +19,8 @@ extern "C" {
 #define O431_FRAME_TYPE_VIDEO   0x01
 #define O431_FRAME_TYPE_THERMAL 0x02
 #define O431_FRAME_TYPE_ENV     0x03
+#define O431_FRAME_TYPE_CMD     0x04   /* ESP32 -> STM32 下行指令 */
+#define O431_FRAME_TYPE_ACK     0x05   /* STM32 -> ESP32 指令回执 */
 
 #define O431_THERMAL_COLS   32
 #define O431_THERMAL_ROWS   24
@@ -62,9 +38,50 @@ typedef struct __attribute__((packed)) {
 	int16_t  temp_centi;      /* 温度 x100 */
 	uint16_t humidity_centi;  /* 湿度 x100 */
 	uint16_t gas_raw;         /* MQ 系列原始 ADC（未接时填 0） */
-	uint8_t  buzzer;          /* 蜂鸣器状态 0/1 */
+	uint8_t  buzzer;          /* 蜂鸣器实际输出 0/1（静音时为 0） */
+	/* reserved 各字节含义（报警状态/气体无效/DO 模式）见 shared-scripts.md */
 	uint8_t  reserved[5];
 } o431_env_payload_t;
+
+#define O431_ALARM_NONE  0
+#define O431_ALARM_WARN  1
+#define O431_ALARM_ALARM 2
+
+/* ---------------- 下行指令 / 回执（ESP32 <-> STM32） ---------------- */
+
+/* CMD 负载：12 字节 */
+typedef struct __attribute__((packed)) {
+	uint16_t seq;      /* 指令序号，ACK 原样带回 */
+	uint8_t  opcode;
+	uint8_t  flags;    /* 保留，填 0 */
+	int32_t  arg0;
+	int32_t  arg1;
+} o431_cmd_payload_t;
+
+/* ACK 负载：12 字节 */
+typedef struct __attribute__((packed)) {
+	uint16_t seq;
+	uint8_t  opcode;
+	uint8_t  status;   /* 0 = OK，其余见下 */
+	int32_t  value0;
+	int32_t  value1;
+} o431_ack_payload_t;
+
+#define O431_ACK_OK          0
+#define O431_ACK_BAD_OPCODE  1
+#define O431_ACK_BAD_ARG     2
+#define O431_ACK_NOT_READY   3
+
+/* opcode 定义 */
+#define O431_CMD_SET_BODY_TEMP    0x01  /* arg0 = 低温 x100，arg1 = 高温 x100 */
+#define O431_CMD_MANUAL_ALARM     0x02  /* arg0 = 1 开 / 0 关，arg1 = 持续秒 */
+#define O431_CMD_SET_TIME         0x03  /* arg0 = UTC epoch 秒，arg1 = 时区分钟 */
+#define O431_CMD_SET_BRIGHTNESS   0x04  /* arg0 = 0..100 */
+#define O431_CMD_SET_THEME        0x05  /* arg0 = 0 浅色 / 1 深色 */
+#define O431_CMD_BUZZER_TEST      0x06  /* arg0 = 持续秒（0 = 停止） */
+#define O431_CMD_SET_RATE         0x07  /* arg0 = 热成像周期 ms，arg1 = 环境周期 ms */
+#define O431_CMD_SET_GAS_MODE     0x08  /* arg0 = 0 AO / 1 DO，arg1 = 1 DO 低电平报警 */
+#define O431_CMD_QUERY_SETTINGS   0x7F  /* ACK 带回当前设置 */
 
 static inline void o431_wr_u16(uint8_t *p, uint16_t v)
 {
@@ -100,9 +117,7 @@ static inline uint8_t o431_frame_checksum(const uint8_t *p, size_t n)
 	return x;
 }
 
-/*
- * 组一帧写入 out，返回帧总长度；cap 不够或负载超限返回 0。
- */
+// 组一帧写入 out，返回帧总长度；cap 不够或负载超限返回 0。
 static inline size_t o431_build_frame(uint8_t *out, size_t cap, uint8_t type, uint8_t flags,
 				      uint16_t session, uint32_t ts_ms,
 				      const void *payload, size_t payload_len)
@@ -129,12 +144,7 @@ static inline size_t o431_build_frame(uint8_t *out, size_t cap, uint8_t type, ui
 	return total;
 }
 
-/*
- * 扫描一个完整帧（收流端用，自带数字节重同步）：
- *   > 0 : 从 buf[0] 起有一个完整合法帧，返回帧总长度
- *   = 0 : 数据还不够，等更多字节
- *   < 0 : 起始字节不是合法帧头 / 校验和错，调用方丢 1 字节重试
- */
+// 扫描一个完整帧：>0 帧总长，=0 数据不够，<0 帧头/校验错丢 1 字节重试
 static inline int o431_frame_scan(const uint8_t *buf, size_t avail)
 {
 	if (avail < 1u) {

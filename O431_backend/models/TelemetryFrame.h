@@ -8,26 +8,7 @@
 
 namespace o431 {
 
-/*
- * 设备 -> 后端 的统一帧格式（视频 / 热成像 / 环境数据共用）
- *
- * 偏移  长度  字段
- * 0     1     魔数 'O' (0x4F)
- * 1     1     版本 0x01
- * 2     1     类型   0x01=视频JPEG  0x02=热成像  0x03=环境
- * 3     1     标志（保留，填 0）
- * 4     2     会话ID u16 小端      —— 设备每次上电换一个
- * 6     4     时间戳 ms u32 小端   —— 设备单调时钟
- * 10    2     负载长度 u16 小端
- * 12    N     负载
- * 12+N  1     校验和（第 0..11+N 字节的 XOR）
- *
- * 为什么要有"会话ID"：设备的时间戳是开机计时，一重启就归零。
- * 没有它的话，后端缓冲里重启前的旧帧会和重启后的新帧按时间戳错配。
- *
- * 为什么统一格式：视频和热成像要在前端按时间戳配对融合，两边必须是
- * 同一套时间基准；以后再加传感器流也直接复用这套头。
- */
+// 设备->后端统一帧格式（视频/热成像/环境共用）：12 字节头 + 负载 + XOR 校验和。
 constexpr uint8_t kFrameMagic     = 0x4F;   /* 'O' */
 constexpr uint8_t kFrameVersion   = 0x01;
 constexpr size_t  kFrameHeaderLen = 12;
@@ -88,20 +69,13 @@ inline uint8_t frameChecksum(const uint8_t *p, size_t n)
     return x;
 }
 
-/*
- * 旧固件直接发裸 JPEG（0xFF 0xD8 开头），没有头也没有时间戳。
- * JPEG 的 0xFF 和新魔数 0x4F 不会混淆，所以可以安全地自动识别，
- * 后端同时兼容新旧两种格式（方便先升后端、再升设备）。
- */
+// 旧固件裸 JPEG（0xFFD8 开头）与新魔数 0x4F 不混淆，可安全自动识别，兼容新旧格式。
 inline bool isRawJpeg(std::string_view d)
 {
     return d.size() >= 2 && (uint8_t)d[0] == 0xFF && (uint8_t)d[1] == 0xD8;
 }
 
-/*
- * 解析一帧。格式不对（魔数/长度/校验和任一不符）返回 nullopt。
- * 裸 JPEG 会被包装成 type=VideoJpeg、timestampMs=0 的帧。
- */
+// 解析一帧；格式不对返回 nullopt，裸 JPEG 包装成 VideoJpeg、timestampMs=0。
 inline std::optional<ParsedFrame> parseFrame(std::string_view d)
 {
     if (isRawJpeg(d)) {
@@ -138,9 +112,7 @@ inline std::optional<ParsedFrame> parseFrame(std::string_view d)
     return f;
 }
 
-/*
- * 组一帧。后端往浏览器转发时用同一套格式，前端只需要实现一个解析器。
- */
+// 组一帧，后端转发给浏览器时用同一套格式。
 inline std::string buildFrame(FrameType type, uint8_t flags, uint16_t session,
                              uint32_t timestampMs, std::string_view payload)
 {
@@ -169,7 +141,8 @@ struct EnvPayload {
     int16_t  tempCenti;      /* 温度 x100 */
     uint16_t humidityCenti;  /* 湿度 x100 */
     uint16_t gasRaw;         /* MQ5 原始 ADC */
-    uint8_t  buzzer;         /* 蜂鸣器状态 0/1 */
+    uint8_t  buzzer;         /* 蜂鸣器实际输出 0/1（静音时为 0） */
+    // reserved[0] 报警逻辑状态（不受静音影响）：0 正常/1 预警/2 报警，reserved[1..4] 保留。
     uint8_t  reserved[5];
 };
 #pragma pack(pop)

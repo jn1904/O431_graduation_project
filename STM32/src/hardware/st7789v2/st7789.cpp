@@ -1,11 +1,5 @@
-/*
- * Sitronix ST7789V / ST7789V2 面板驱动实现（2.0 寸 240x320 屏）。
- *
- * 寄存器级初始化在 devicetree + Zephyr 的 st7789v 驱动里，这里负责面板在
- * 本工程里的其余部分：就绪检查、blanking、背光、命令直通。详见 st7789.h。
- *
- * SPDX-License-Identifier: Apache-2.0
- */
+// ST7789V/V2 面板驱动实现：就绪检查、blanking、背光、命令直通（详见 st7789.h）
+// SPDX-License-Identifier: Apache-2.0
 
 #include <st7789.h>
 
@@ -21,22 +15,23 @@ namespace o431::st7789 {
 
 namespace {
 
-/* 面板：devicetree 的 chosen /zephyr,display（st7789v@0） */
+// 面板：devicetree 的 chosen /zephyr,display（st7789v@0）
 const struct device *const kDisplay = DEVICE_DT_GET(DT_CHOSEN(zephyr_display));
 
-/* 背光：pwm-leds 里的 backlight 子节点（TIM10_CH1 / PB8） */
+// 背光：pwm-leds 里的 backlight 子节点（TIM10_CH1 / PB8）
 const struct led_dt_spec kBacklight = LED_DT_SPEC_GET(DT_NODELABEL(backlight));
 
-/* 命令直通要用到 MIPI DBI 控制器：就是面板节点的父节点 */
+// 命令直通要用到的 MIPI DBI 控制器：面板节点的父节点
 const struct device *const kMipiDbi = DEVICE_DT_GET(DT_PARENT(DT_CHOSEN(zephyr_display)));
 
-/* 8 位字长：ST7789 的命令/参数都是按字节发的 */
+// 8 位字长：ST7789 的命令/参数都按字节发
 const struct mipi_dbi_config kDbiConfig =
 	MIPI_DBI_CONFIG_DT(DT_CHOSEN(zephyr_display),
 			   SPI_OP_MODE_CONTROLLER | SPI_WORD_SET(8), 0);
 
-} /* namespace */
+} // namespace
 
+// 就绪检查 + 上报能力 + 点亮面板 + 打开背光
 int Panel::init(uint8_t brightness)
 {
 	if (!device_is_ready(display_)) {
@@ -52,7 +47,7 @@ int Panel::init(uint8_t brightness)
 			caps.y_resolution, static_cast<unsigned int>(caps.current_pixel_format));
 	}
 
-	/* 有些面板上电默认处于 blanking 状态，这里显式点亮 */
+	// 有些面板上电默认处于 blanking 状态，这里显式点亮
 	ret = blanking(false);
 	if (ret < 0) {
 		LOG_WRN("blanking off failed (%d)", ret);
@@ -85,7 +80,7 @@ int Panel::blanking(bool on)
 
 	int ret = on ? display_blanking_on(display_) : display_blanking_off(display_);
 
-	/* 驱动不支持 blanking 不算错误 */
+	// 驱动不支持 blanking 不算错误
 	return (ret == -ENOSYS) ? 0 : ret;
 }
 
@@ -120,4 +115,4 @@ Panel &defaultPanel()
 	return panel;
 }
 
-} /* namespace o431::st7789 */
+} // namespace o431::st7789

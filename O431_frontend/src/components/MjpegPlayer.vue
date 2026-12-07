@@ -49,6 +49,7 @@ function parseMjpeg(buffer: ArrayBuffer): Uint8Array[] {
   return out
 }
 
+// 把当前帧画到 img 元素
 function render(force = false) {
   const img = imgEl.value
   const frame = frames.value[current.value]
@@ -65,6 +66,7 @@ function render(force = false) {
   img.src = url
 }
 
+// 拉取录像并拆帧
 async function load() {
   pause()
   loading.value = true
@@ -91,6 +93,7 @@ async function load() {
   }
 }
 
+// 按帧率播放
 function play() {
   if (playing.value || total.value === 0) return
   playing.value = true
@@ -113,6 +116,7 @@ function play() {
   rafId = requestAnimationFrame(step)
 }
 
+// 暂停播放并取消动画帧
 function pause() {
   playing.value = false
   if (rafId !== undefined) {
@@ -129,6 +133,7 @@ function toggle() {
   }
 }
 
+// 跳转到指定帧
 function seek(event: Event) {
   current.value = Number((event.target as HTMLInputElement).value)
   render(true)

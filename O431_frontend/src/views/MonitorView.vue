@@ -47,6 +47,7 @@ import { setOverlay, setVisionEnabled, store } from '../store'
       :thermal-at="store.thermalAt"
       :device="store.device"
       :telemetry-connected="store.telemetryConnected"
+      :gas-mode="store.settings.gasInputMode"
     />
   </div>
 </template>

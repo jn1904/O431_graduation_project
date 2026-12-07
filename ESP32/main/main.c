@@ -1,19 +1,4 @@
-/*
- * O431 ESP32-CAM -> 后端 上传器（WebSocket 版）
- *
- * 为什么用 WebSocket：
- *   每帧一次 HTTP 请求-响应，会被网络 RTT 拖死（走 HTTPS/Cloudflare 时只剩 ~1fps）。
- *   WebSocket 一条长连接，发帧不等回包，帧率只受相机和带宽限制。
- *
- * 上传：ws(s)://.../api/camera/upload?token=xxx   (二进制 JPEG)
- * 后端会把帧缓存/录制，并通过 /api/camera/live 推给浏览器。
- *
- * 上行策略（2026-10 优化）：
- *   1) 抓帧（capture_task）和发送（send_task）分成两个任务，用深度 1 的队列解耦；
- *      网络慢时丢的是队列里的旧帧，而不是让延迟越堆越高。
- *   2) 自适应码率：目标带宽固定，帧大就自动降帧率、帧小就跑满 FPS_MAX，
- *      避免带宽打满后 TCP 排队导致的整体卡顿。
- */
+// O431 ESP32-CAM 上传器：相机 JPEG 走 WebSocket，遥测/指令走 MQTT
 
 #include <stdio.h>
 #include <stdbool.h>
@@ -34,7 +19,11 @@
 #include "nvs_flash.h"
 
 #include "esp_camera.h"
+#include "esp_http_client.h"
 #include "esp_sntp.h"
+
+#include <strings.h>
+#include <sys/time.h>
 
 #include "config_store.h"
 #include "mqtt_uplink.h"
@@ -42,56 +31,27 @@
 #include "uart_bridge.h"
 #include "ws_client.h"
 
-/* ======================= 需要你改的配置 ======================= */
-
-/* 后端 WebSocket 地址（token 必须和后端 O431_CAM_TOKEN 一致）
- *
- * 不再写死在这里 —— 存在 NVS 里，用"网页配网"改：
- *   设备连不上已保存的 WiFi 时自动开热点 O431-CAM-xxxx，
- *   手机连上后打开 http://192.168.4.1 填 WiFi 和后端地址，保存即生效。
- * 出厂默认值见 config_store.h（O431_DEFAULT_WS_URI 等）。
- *
- * 用 wss 的三个前提：
- *   1) 设备时间必须正确 —— 证书校验依赖它，所以 app_main 会等 NTP 对时。
- *      启动日志出现 "NTP 对时超时" 的话，握手会以证书错误收场。
- *   2) TCP+TLS 握手发生在 send_task 里，它的栈要够大（见 SEND_TASK_STACK）。
- *   3) 后端必须真的在 test.o431.dpdns.org 后面（cloudflared 隧道指到 5555）。
- */
-
-/* 连不上 WiFi 时重试几次，仍然失败就进配网模式 */
+// 后端地址存 NVS，由网页配网修改；默认值见 config_store.h
 #define WIFI_CONNECT_ATTEMPTS   3
 #define WIFI_CONNECT_TIMEOUT_MS 15000
 
-/*
- * 连续"快速"上电几次就强制进配网（每次上电到下一次间隔必须小于 CLEAR_MS）。
- * 用于已经配好之后想再改配置 —— WiFi 连得上时没有别的触发条件。
- */
+// 连续快速上电 N 次强制进配网（间隔须小于 CLEAR_MS）
 #define BOOT_COUNT_TO_PROV   3
 #define BOOT_COUNT_CLEAR_MS  10000
 
-/*
- * 自适应码率（bit/s）：按你的实际上行能力调。
- *   手机热点 / 4G 上行一般 1.5~3 Mbps 比较稳；填太大反而会因排队而卡顿。
- * 帧小的时候跑满 FPS_MAX；帧大时按 TARGET_BPS 自动降帧率（最低 FPS_MIN）。
- */
+// 自适应码率：目标带宽固定，帧大自动降帧率
 #define TARGET_BPS      2000000
 #define FPS_MAX         30
 #define FPS_MIN         5
 
-/* 重连退避上限（ms）：1000<<n，n 封顶 4 -> 1/2/4/8/16s 循环 */
+// 重连退避上限（1/2/4/8/16s 循环）
 #define RETRY_MAX_MS    15000
 
-/*
- * 任务栈（字节）。ESP-IDF 的 usStackDepth 单位是字节，不是字。
- * send_task 里要跑 wss 的 mbedTLS 握手，栈给小了会直接栈溢出 panic，
- * 所以给它留足（纯 ws:// 时 8KB 也够，但没必要为省这点 RAM 冒险）。
- */
+// 任务栈（字节）；send_task 需跑 wss 的 mbedTLS 握手，栈要留足
 #define CAPTURE_TASK_STACK  6144
 #define SEND_TASK_STACK     20480
 
-/* ============================================================= */
-
-/* AI-Thinker ESP32-CAM 固定接线 */
+// AI-Thinker ESP32-CAM 固定接线
 #define CAM_PIN_PWDN   32
 #define CAM_PIN_RESET  -1
 #define CAM_PIN_XCLK    0
@@ -114,20 +74,13 @@ static const char *TAG = "o431_cam";
 static EventGroupHandle_t s_wifi_event_group;
 #define WIFI_CONNECTED_BIT BIT0
 
-/* 运行期配置：启动时从 NVS 加载（见 config_store.c），配网页可改 */
+// 运行期配置：启动时从 NVS 加载，配网页可改
 static o431_config_t s_cfg;
 
-/* ------------------------------------------------------------------ */
-/* Wi-Fi                                                              */
-/* ------------------------------------------------------------------ */
-
-/*
- * 只在"已连上、进入正常模式"之后才自动重连。
- * 启动阶段的连接尝试和配网模式都由代码显式控制，
- * 否则 STA_DISCONNECTED 里的 esp_wifi_connect() 会和重试逻辑互相打架。
- */
+// 进入正常模式后才自动重连，避免与启动重试逻辑冲突
 static volatile bool s_auto_reconnect = false;
 
+// WiFi / IP 事件处理
 static void wifi_event_handler(void *arg, esp_event_base_t event_base,
                                int32_t event_id, void *event_data)
 {
@@ -144,12 +97,7 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base,
     }
 }
 
-/*
- * WiFi 协议栈初始化，整个生命周期只做一次。
- *
- * STA 和 AP 两个 netif 都提前建好：AP 那个是配网模式要用的，平时只是挂着
- * 不工作。提前建好可以让 prov_run() 不用关心 netif 的创建顺序。
- */
+// WiFi 协议栈初始化（STA 与 AP netif 提前建好）
 static void wifi_stack_init(void)
 {
     s_wifi_event_group = xEventGroupCreate();
@@ -167,18 +115,10 @@ static void wifi_stack_init(void)
     ESP_ERROR_CHECK(esp_event_handler_instance_register(
         IP_EVENT, IP_EVENT_STA_GOT_IP, &wifi_event_handler, NULL, NULL));
 
-    esp_wifi_set_ps(WIFI_PS_NONE);   /* 关省电，降低延迟抖动 */
+    esp_wifi_set_ps(WIFI_PS_NONE);
 }
 
-/*
- * 尝试连接指定 WiFi，在 timeout_ms 内连上返回 true。
- *
- * authmode 用 WIFI_AUTH_OPEN 而不是原来的 WIFI_AUTH_WPA2_PSK：
- * 开放热点（无密码）也要能连上，否则配网页填了开放网络必然失败。
- *
- * 后面几个调用用 WITHOUT_ABORT：重试时 WiFi 已经 start 过了，
- * set_mode/start 会返回 ESP_ERR_WIFI_STATE，那不是错误。
- */
+// 尝试连接 WiFi（允许开放热点），timeout_ms 内连上返回 true
 static bool wifi_try_connect(const char *ssid, const char *pass, int timeout_ms)
 {
     wifi_config_t wc;
@@ -200,15 +140,137 @@ static bool wifi_try_connect(const char *ssid, const char *pass, int timeout_ms)
     return (bits & WIFI_CONNECTED_BIT) != 0;
 }
 
+// HTTP 时间兜底：取百度 Date 头（部分网络封 UDP 123）
+typedef struct {
+    char date[64];
+    bool got;
+} http_date_ctx_t;
+
+// 抓取响应里的 Date 头
+static esp_err_t http_date_event(esp_http_client_event_t *evt)
+{
+    http_date_ctx_t *ctx = (http_date_ctx_t *)evt->user_data;
+
+    if (evt->event_id == HTTP_EVENT_ON_HEADER && ctx != NULL && evt->header_key != NULL &&
+        evt->header_value != NULL && strcasecmp(evt->header_key, "Date") == 0) {
+        snprintf(ctx->date, sizeof(ctx->date), "%s", evt->header_value);
+        ctx->got = true;
+    }
+    return ESP_OK;
+}
+
+// 解析 HTTP Date 字符串为 epoch
+static bool parse_http_date(const char *s, time_t *out)
+{
+    static const char kMonths[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
+    char mon[4] = {0};
+    int day = 0;
+    int year = 0;
+    int hh = 0;
+    int mm = 0;
+    int ss = 0;
+
+    if (sscanf(s, "%*3s, %d %3s %d %d:%d:%d", &day, mon, &year, &hh, &mm, &ss) != 6) {
+        return false;
+    }
+
+    const char *p = strstr(kMonths, mon);
+    if (p == NULL) {
+        return false;
+    }
+    const int month = (int)((p - kMonths) / 3) + 1;
+
+    if (day < 1 || day > 31 || year < 2024 || year > 2035 || hh > 23 || mm > 59 ||
+        ss > 59) {
+        return false;
+    }
+
+    const int a = (14 - month) / 12;
+    const int y = year + 4800 - a;
+    const int m = month + 12 * a - 3;
+    const long jdn = day + (153 * m + 2) / 5 + 365L * y + y / 4 - y / 100 + y / 400 -
+                     32045;
+    const long days = jdn - 2440588L;
+
+    if (days < 0) {
+        return false;
+    }
+    *out = (time_t)((long long)days * 86400LL + hh * 3600LL + mm * 60LL + ss);
+    return true;
+}
+
+// 通过 HTTP Date 头对时
+static bool http_time_sync(void)
+{
+    http_date_ctx_t ctx = {0};
+    esp_http_client_config_t cfg = {
+        .url = "http://www.baidu.com/",
+        .timeout_ms = 5000,
+        .method = HTTP_METHOD_GET,
+        .event_handler = http_date_event,
+        .user_data = &ctx,
+    };
+
+    esp_http_client_handle_t client = esp_http_client_init(&cfg);
+    if (client == NULL) {
+        ESP_LOGW(TAG, "HTTP 校时: 创建 client 失败");
+        return false;
+    }
+
+    const esp_err_t err = esp_http_client_perform(client);
+    esp_http_client_cleanup(client);
+
+    if (!ctx.got) {
+        ESP_LOGW(TAG, "HTTP 校时失败: 没有拿到 Date 头 (%s)", esp_err_to_name(err));
+        return false;
+    }
+
+    time_t epoch = 0;
+    if (!parse_http_date(ctx.date, &epoch)) {
+        ESP_LOGW(TAG, "HTTP 校时失败: Date 头无法解析: %s", ctx.date);
+        return false;
+    }
+
+    struct timeval tv = {
+        .tv_sec = epoch,
+        .tv_usec = 0,
+    };
+    if (settimeofday(&tv, NULL) != 0) {
+        ESP_LOGW(TAG, "HTTP 校时失败: settimeofday 返回错误");
+        return false;
+    }
+
+    ESP_LOGI(TAG, "HTTP 校时成功: %s -> %lld", ctx.date, (long long)epoch);
+    return true;
+}
+
+// ws:// 模式下 NTP 后台跑；20s 没时间则试百度兜底
+static void http_time_fallback_task(void *arg)
+{
+    (void)arg;
+
+    for (int i = 0; i < 40; ++i) {
+        if (time(NULL) >= (time_t)1577836800) {
+            vTaskDelete(NULL);
+            return;
+        }
+        vTaskDelay(pdMS_TO_TICKS(500));
+    }
+
+    (void)http_time_sync();
+    vTaskDelete(NULL);
+}
+
+// 启动 NTP 对时（wss 需等待，ws 不阻塞）
 static void sync_time(bool required)
 {
     esp_sntp_setoperatingmode(ESP_SNTP_OPMODE_POLL);
-    esp_sntp_setservername(0, "pool.ntp.org");  /* 只配 1 个，避免超出 MAX_SERVERS */
+    esp_sntp_setservername(0, "pool.ntp.org");
     esp_sntp_init();
 
     if (!required) {
-        /* ws:// 不校验证书，对时后台慢慢做就行，不阻塞启动 */
         ESP_LOGI(TAG, "已启动 NTP 对时（ws:// 不依赖时间，不等待）");
+        xTaskCreate(http_time_fallback_task, "http_time", 6144, NULL, 2, NULL);
         return;
     }
 
@@ -226,13 +288,22 @@ static void sync_time(bool required)
         }
         vTaskDelay(pdMS_TO_TICKS(500));
     }
-    ESP_LOGW(TAG, "NTP 对时超时：wss 握手会因证书校验失败；热点一般能通 UDP 123");
+
+    ESP_LOGW(TAG, "NTP 对时超时，尝试百度 Date 头兜底...");
+    if (http_time_sync()) {
+        time_t now = 0;
+        struct tm ti;
+        time(&now);
+        localtime_r(&now, &ti);
+        ESP_LOGI(TAG, "HTTP 兜底后时间: %04d-%02d-%02d %02d:%02d:%02d",
+                 ti.tm_year + 1900, ti.tm_mon + 1, ti.tm_mday, ti.tm_hour, ti.tm_min,
+                 ti.tm_sec);
+    } else {
+        ESP_LOGW(TAG, "NTP 和 HTTP 都失败：wss 握手可能因证书校验失败；热点一般能通 UDP 123");
+    }
 }
 
-/* ------------------------------------------------------------------ */
-/* Camera                                                             */
-/* ------------------------------------------------------------------ */
-
+// 初始化 OV2640 相机（QVGA JPEG）
 static esp_err_t camera_init(void)
 {
     camera_config_t config;
@@ -284,47 +355,38 @@ static esp_err_t camera_init(void)
     return ESP_OK;
 }
 
-/* ------------------------------------------------------------------ */
-/* WebSocket 上传                                                      */
-/* ------------------------------------------------------------------ */
-
 static ws_client_t *s_ws = NULL;
-static volatile int s_ws_retry = 0;      /* 连续连接失败次数，连上即清零 */
+static volatile int s_ws_retry = 0;      // 连续连接失败次数
 
-/*
- * 只给日志用的连接状态镜像。
- * app_main 不能直接读 s_ws：ws_ensure_connected() 里 ws_close(s_ws) 和 s_ws=NULL
- * 之间有个窗口，另一个任务去读就会 use-after-free。
- */
+// 连接状态镜像（避免直接读 s_ws 造成 use-after-free）
 static volatile bool s_ws_up = false;
 
-/* 帧邮筒：深度 1，里面永远只有“最新的一帧” */
+// 帧邮筒：深度 1，只保留最新一帧
 static QueueHandle_t s_fb_queue = NULL;
 
-/* 由发送任务根据上一帧大小更新；抓帧任务读取它来控制抓帧节奏 */
+// 由发送任务按帧大小更新的抓帧间隔
 static volatile int32_t s_capture_interval_us = 1000000 / FPS_MAX;
 
-/* 两个任务的栈余量（字节）。注意 ESP-IDF 的 uxTaskGetStackHighWaterMark()
- * 返回的就是字节（不同于原版 FreeRTOS 的“字”），所以日志里不要再乘 sizeof。 */
+// 两任务的栈余量（字节）
 static volatile uint32_t s_cap_hw = 0;
 static volatile uint32_t s_send_hw = 0;
 
-/* ---- 每 2 秒打印一次的统计（两个任务都写，临界区保护） ---- */
+// 每 2 秒打印一次的统计（临界区保护）
 typedef struct {
-    uint32_t captures;      /* 抓到的帧数 */
-    uint32_t frames;        /* 成功发出的帧数 */
-    uint32_t errors;        /* 发送失败次数 */
-    uint32_t dropped;       /* 因队列满被丢弃的旧帧 */
-    uint64_t bytes;         /* 发出的总字节数 */
-    uint64_t cap_us;        /* 累计抓帧耗时 */
-    uint64_t send_us;       /* 累计发送耗时 */
-    size_t last_len;        /* 最近一帧大小 */
+    uint32_t captures;      // 抓到的帧数
+    uint32_t frames;        // 成功发出的帧数
+    uint32_t errors;        // 发送失败次数
+    uint32_t dropped;       // 因队列满被丢弃的旧帧
+    uint64_t bytes;         // 发出的总字节数
+    uint64_t cap_us;        // 累计抓帧耗时
+    uint64_t send_us;       // 累计发送耗时
+    size_t last_len;        // 最近一帧大小
 } cam_stats_t;
 
 static cam_stats_t s_stats;
 static portMUX_TYPE s_stats_mux = portMUX_INITIALIZER_UNLOCKED;
 
-/** 目标码率固定，用帧大小反推下一次抓帧间隔 */
+// 目标码率固定，用帧大小反推抓帧间隔
 static int32_t adaptive_interval_us(size_t frame_len)
 {
     int64_t us = (int64_t)frame_len * 8 * 1000000 / TARGET_BPS;
@@ -335,6 +397,7 @@ static int32_t adaptive_interval_us(size_t frame_len)
     return (int32_t)us;
 }
 
+// 确保 WebSocket 连接（带设备 ID，失败计数重试）
 static void ws_ensure_connected(void)
 {
     if (ws_is_connected(s_ws)) {
@@ -345,7 +408,16 @@ static void ws_ensure_connected(void)
         ws_close(s_ws);
         s_ws = NULL;
     }
-    s_ws = ws_connect(s_cfg.ws_uri, 8000);
+    char uri[sizeof(s_cfg.ws_uri) + 32];
+    if (strstr(s_cfg.ws_uri, "device=") != NULL) {
+        snprintf(uri, sizeof(uri), "%s", s_cfg.ws_uri);
+    } else {
+        char dev[8];
+        o431_device_id(dev);
+        snprintf(uri, sizeof(uri), "%s%cdevice=%s", s_cfg.ws_uri,
+                 strchr(s_cfg.ws_uri, '?') != NULL ? '&' : '?', dev);
+    }
+    s_ws = ws_connect(uri, 8000);
     if (s_ws != NULL) {
         s_ws_retry = 0;
         s_ws_up = true;
@@ -357,6 +429,7 @@ static void ws_ensure_connected(void)
     }
 }
 
+// 发送一帧 JPEG；失败关闭连接
 static esp_err_t ws_send_frame(const uint8_t *data, size_t len)
 {
     if (!ws_is_connected(s_ws)) {
@@ -372,27 +445,19 @@ static esp_err_t ws_send_frame(const uint8_t *data, size_t len)
     return ESP_OK;
 }
 
-/* ------------------------------------------------------------------ */
-/* 任务 1：抓帧（生产者）                                              */
-/* ------------------------------------------------------------------ */
-
-/*
- * 只负责抓帧并投进邮筒。邮筒已满就先把旧帧还掉再放新帧，
- * 也就是“丢旧留新”，无线网络慢的时候不会积压延迟。
- */
+// 抓帧任务：按自适应间隔抓帧并投递（丢旧留新）
 static void capture_task(void *arg)
 {
     (void)arg;
     int64_t next_us = esp_timer_get_time();
 
     while (true) {
-        /* 按发送任务算出的间隔限速（同时避免空转重复抓同一帧） */
         next_us += s_capture_interval_us;
         int64_t wait_us = next_us - esp_timer_get_time();
         if (wait_us > 0) {
             vTaskDelay(pdMS_TO_TICKS((wait_us + 999) / 1000));
         } else {
-            next_us = esp_timer_get_time();   /* 落后了就重新对齐，不追帧 */
+            next_us = esp_timer_get_time();
         }
 
         int64_t t0 = esp_timer_get_time();
@@ -406,7 +471,7 @@ static void capture_task(void *arg)
         camera_fb_t *old = NULL;
         bool dropped = false;
         if (xQueueReceive(s_fb_queue, &old, 0) == pdTRUE) {
-            esp_camera_fb_return(old);   /* 队列里的旧帧直接丢弃 */
+            esp_camera_fb_return(old);
             dropped = true;
         }
         if (xQueueSend(s_fb_queue, &fb, 0) != pdTRUE) {
@@ -425,10 +490,7 @@ static void capture_task(void *arg)
     }
 }
 
-/* ------------------------------------------------------------------ */
-/* 任务 2：发送（消费者）                                              */
-/* ------------------------------------------------------------------ */
-
+// 发送任务：消费帧、维持连接、自适应码率
 static void send_task(void *arg)
 {
     (void)arg;
@@ -436,7 +498,6 @@ static void send_task(void *arg)
     while (true) {
         camera_fb_t *fb = NULL;
         if (xQueueReceive(s_fb_queue, &fb, pdMS_TO_TICKS(200)) != pdTRUE) {
-            /* 暂时没有帧也要维持连接（含断线重连） */
             if (!ws_is_connected(s_ws)) {
                 ws_ensure_connected();
             }
@@ -444,18 +505,11 @@ static void send_task(void *arg)
         }
 
         if (!ws_is_connected(s_ws)) {
-            /*
-             * 先把帧还给驱动，再去握手。
-             * wss 的握手（TCP + TLS）最长要 8s，攥着一帧不放会让相机少一个缓冲：
-             * send_task 占 1 个 + capture_task 占 1 个 = fb_count(2) 全满，
-             * DMA 没有可写的目标，capture_task 就会打出
-             * "cam_hal: Failed to get frame: timeout"（内部超时 4s）。
-             */
             esp_camera_fb_return(fb);
             ws_ensure_connected();
             if (!ws_is_connected(s_ws)) {
                 int shift = (s_ws_retry > 5) ? 5 : s_ws_retry;
-                int delay_ms = 1000 << shift;      /* 1,2,4,8,16s 循环 */
+                int delay_ms = 1000 << shift;
                 if (delay_ms > RETRY_MAX_MS) delay_ms = RETRY_MAX_MS;
                 vTaskDelay(pdMS_TO_TICKS(delay_ms));
             }
@@ -469,7 +523,6 @@ static void send_task(void *arg)
         const size_t frame_len = fb->len;
         esp_camera_fb_return(fb);
 
-        /* 自适应码率：用刚发出的这一帧大小决定下一次抓帧间隔 */
         s_capture_interval_us = adaptive_interval_us(frame_len);
 
         s_send_hw = (uint32_t)uxTaskGetStackHighWaterMark(NULL);
@@ -484,20 +537,12 @@ static void send_task(void *arg)
         portEXIT_CRITICAL(&s_stats_mux);
 
         if (err != ESP_OK) {
-            vTaskDelay(pdMS_TO_TICKS(500));   /* ws_send_frame 已关闭连接 */
+            vTaskDelay(pdMS_TO_TICKS(500));
         }
     }
 }
 
-/* ------------------------------------------------------------------ */
-/* 主入口：初始化 + 统计                                              */
-/* ------------------------------------------------------------------ */
-
-/*
- * 设备正常跑满 BOOT_COUNT_CLEAR_MS 就把上电计数清零。
- * 有了这一步，"连续上电 3 次"才必须是快速连续的（每次间隔不到 10 秒），
- * 平时正常用几天也不会误触发。
- */
+// 正常运行满 CLEAR_MS 后清零上电计数
 static void boot_count_clear_task(void *arg)
 {
     (void)arg;
@@ -506,6 +551,7 @@ static void boot_count_clear_task(void *arg)
     vTaskDelete(NULL);
 }
 
+// 应用入口：初始化 + 启动任务 + 统计
 void app_main(void)
 {
     esp_err_t ret = nvs_flash_init();
@@ -517,29 +563,21 @@ void app_main(void)
 
     wifi_stack_init();
 
-    /*
-     * 快速连续上电 -> 强制进配网。
-     * 这是"已经配好之后想再改配置"的入口：WiFi 连得上时没有别的办法进配网页。
-     */
     const int boot_n = config_boot_count_inc();
     ESP_LOGI(TAG, "本次上电计数: %d (连续 %d 次进配网)", boot_n, BOOT_COUNT_TO_PROV);
     if (boot_n >= BOOT_COUNT_TO_PROV) {
         ESP_LOGW(TAG, "连续快速上电 %d 次 -> 强制进入配网模式", boot_n);
         config_boot_count_clear();
-        prov_run();   /* 不返回 */
+        prov_run();
     }
 
     xTaskCreate(boot_count_clear_task, "boot_cnt_clr", 3072, NULL, 3, NULL);
 
     config_load(&s_cfg);
 
-    /*
-     * 固件里不硬编码任何 WiFi：没配过网就一律进配网模式，
-     * 不去尝试连接（也没有默认账号密码可试）。
-     */
     if (!config_has_wifi()) {
         ESP_LOGW(TAG, "尚未配网（WiFi 为空），进入配网模式");
-        prov_run();   /* 不返回 */
+        prov_run();
     }
 
     bool connected = false;
@@ -554,15 +592,13 @@ void app_main(void)
         }
     }
 
-    /* 连不上已保存的 WiFi（换地方了 / 密码变了）：开热点让用户改 */
     if (!connected) {
         ESP_LOGE(TAG, "连不上 Wi-Fi \"%s\"，进入配网模式", s_cfg.wifi_ssid);
-        prov_run();   /* 不返回 */
+        prov_run();
     }
 
-    s_auto_reconnect = true;   /* 之后的断线交给事件回调自动重连 */
+    s_auto_reconnect = true;
 
-    /* wss 要校验证书，必须先有正确时间；ws:// 就不必等 */
     sync_time(strncmp(s_cfg.ws_uri, "wss://", 6) == 0);
 
     if (camera_init() != ESP_OK) {
@@ -579,20 +615,14 @@ void app_main(void)
     ESP_LOGI(TAG, "自适应码率: 目标 %d bps | 帧率 %d~%d fps (帧大自动降帧率)",
              TARGET_BPS, FPS_MIN, FPS_MAX);
 
-    /*
-     * 通道分工（2026-10 定稿）：
-     *   - 相机 JPEG：WebSocket（s_cfg.ws_uri，见 ws_client.c）
-     *   - 遥测（热成像 / 环境）+ 指令：MQTT（broker 来自配网页面）
-     * F407 的 USART2 统一帧由 uart_bridge 解析后按类型发布到 MQTT。
-     */
-    o431_mqtt_uplink_start(&s_cfg);
+    // 先起 UART 桥，再起 MQTT（顺序不能反）
     o431_bridge_start();
+    o431_mqtt_uplink_start(&s_cfg);
 
-    /* 抓帧和发送都放到 APP CPU(1)，把 PRO CPU(0) 留给 Wi-Fi/LWIP */
+    // 抓帧/发送放 APP CPU(1)，PRO CPU(0) 留给 Wi-Fi/LWIP
     xTaskCreatePinnedToCore(capture_task, "cam_capture", CAPTURE_TASK_STACK, NULL, 5, NULL, 1);
     xTaskCreatePinnedToCore(send_task, "cam_send", SEND_TASK_STACK, NULL, 6, NULL, 1);
 
-    /* app_main 只负责每 2 秒打印一次统计 */
     int64_t win_start_us = esp_timer_get_time();
     while (true) {
         vTaskDelay(pdMS_TO_TICKS(2000));

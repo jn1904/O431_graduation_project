@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
 import { gasFromEnv, gasLevel, GAS_ALARM_PPM, GAS_WARN_PPM } from '../lib/gas'
+import type { GasInputMode } from '../lib/gas'
 import type { DeviceStatus, EnvReading, ThermalReading } from '../types'
 
 const props = defineProps<{
@@ -12,6 +13,7 @@ const props = defineProps<{
   thermalAt: number | null
   device: DeviceStatus | null
   telemetryConnected: boolean
+  gasMode: GasInputMode
 }>()
 
 const now = ref(Date.now())
@@ -27,7 +29,8 @@ onBeforeUnmount(() => {
   if (ticker) window.clearInterval(ticker)
 })
 
-const gas = computed(() => gasFromEnv(props.env))
+const digital = computed(() => props.gasMode === 'do')
+const gas = computed(() => gasFromEnv(props.env, props.gasMode))
 const level = computed(() => gasLevel(gas.value))
 
 const levelText = computed(() => {
@@ -49,8 +52,15 @@ const tempText = computed(() =>
 const humidityText = computed(() =>
   props.env ? `${props.env.humidityRh.toFixed(1)} %` : '--',
 )
-const gasText = computed(() => (gas.value.valid ? `${Math.round(gas.value.ppm)} ppm` : '--'))
-const gasRawText = computed(() => (props.env ? `ADC ${props.env.gasRaw}` : '--'))
+const gasText = computed(() => {
+  if (!gas.value.valid) return '--'
+  if (digital.value) return level.value === 'alarm' ? 'DO 报警' : 'DO 正常'
+  return `${Math.round(gas.value.ppm)} ppm`
+})
+const gasRawText = computed(() => {
+  if (!props.env) return '--'
+  return digital.value ? `ADC ${props.env.gasRaw} · DO` : `ADC ${props.env.gasRaw}`
+})
 const bodyText = computed(() =>
   props.thermal && props.thermal.validPixels > 0
     ? `${props.thermal.maxC.toFixed(1)} °C`
@@ -110,13 +120,14 @@ const envStale = computed(() => {
 
       <div class="gas" :class="level">
         <div class="gas-head">
-          <span>可燃气体（MQ-5）</span>
+          <span>可燃气体（MQ-5{{ digital ? '·DO' : '' }}）</span>
           <span class="pill">{{ levelText }}</span>
         </div>
         <b class="gas-value">{{ gasText }}</b>
         <div class="gas-meta">
           <span>{{ gasRawText }}</span>
-          <span>预警 ≥ {{ GAS_WARN_PPM }} · 报警 ≥ {{ GAS_ALARM_PPM }}</span>
+          <span v-if="digital">DO 阈值由模块电位器决定</span>
+          <span v-else>预警 ≥ {{ GAS_WARN_PPM }} · 报警 ≥ {{ GAS_ALARM_PPM }}</span>
         </div>
       </div>
 

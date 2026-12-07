@@ -6,7 +6,14 @@ import EventsView from './views/EventsView.vue'
 import MonitorView from './views/MonitorView.vue'
 import RecordingsView from './views/RecordingsView.vue'
 import SettingsView from './views/SettingsView.vue'
-import { refreshNow, startMonitor, stopMonitor, store, toggleTheme } from './store'
+import {
+  refreshNow,
+  selectDevice,
+  startMonitor,
+  stopMonitor,
+  store,
+  toggleTheme,
+} from './store'
 
 type ViewKey = 'monitor' | 'recordings' | 'events' | 'settings'
 
@@ -29,15 +36,25 @@ const titles: Record<ViewKey, string> = {
 const clock = computed(() => now.value.toLocaleTimeString('zh-CN', { hour12: false }))
 const today = computed(() => now.value.toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' }))
 const themeIcon = computed(() => (store.theme === 'dark' ? 'moon' : 'sun'))
+const selectedMissing = computed(
+  () =>
+    store.selectedDevice !== '' &&
+    !store.devices.some((device) => device.id === store.selectedDevice),
+)
 
 let timer: number | undefined
 
+// 切换全屏
 function toggleFullscreen() {
   if (document.fullscreenElement) {
     void document.exitFullscreen()
   } else {
     void document.documentElement.requestFullscreen()
   }
+}
+
+function onDeviceChange(event: Event) {
+  selectDevice((event.target as HTMLSelectElement).value)
 }
 
 onMounted(() => {
@@ -59,6 +76,19 @@ onBeforeUnmount(() => {
       <div class="brand">
         <span class="logo">O431</span>
         <span class="brand-sub">生命体征监测</span>
+      </div>
+
+      <div class="device-picker">
+        <span class="device-label">设备</span>
+        <select :value="store.selectedDevice" @change="onDeviceChange">
+          <option v-if="store.devices.length === 0" value="">暂无设备</option>
+          <option v-if="selectedMissing" :value="store.selectedDevice">
+            {{ store.selectedDevice }} · 未发现
+          </option>
+          <option v-for="d in store.devices" :key="d.id" :value="d.id">
+            {{ d.id }} · {{ d.online ? '在线' : '离线' }}
+          </option>
+        </select>
       </div>
 
       <nav class="nav">
@@ -137,6 +167,29 @@ onBeforeUnmount(() => {
   align-items: baseline;
   gap: 0.45rem;
   padding: 0.95rem 0.9rem 0.6rem;
+}
+
+.device-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0 0.9rem 0.5rem;
+}
+
+.device-label {
+  font-size: 0.68rem;
+  opacity: 0.5;
+  letter-spacing: 0.08em;
+}
+
+.device-picker select {
+  width: 100%;
+  padding: 0.3rem 0.4rem;
+  border-radius: 7px;
+  border: 1px solid var(--color-border);
+  background: var(--color-background-mute);
+  color: var(--color-text);
+  font-size: 0.78rem;
 }
 
 .logo {

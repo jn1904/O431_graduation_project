@@ -1,17 +1,5 @@
 #!/usr/bin/env python3
-"""O431 YOLO 检测服务（独立进程，供 Drogon 后端调用）。
-
-- 输入：POST /infer，body = 一张 JPEG（相机原始帧）
-- 输出：JSON 检测结果，坐标归一化到 0~1，前端按视频内容区缩放即可
-
-模型（yolo/ 目录下）：
-  fall/best.pt  检测：0=fall 1=no fall
-  pose/best.pt  姿态：0=laying 1=standing（17 关键点）
-
-用法：
-  yolo/.yolo/bin/python yolo/detector_service.py            # 默认 127.0.0.1:8765
-  ... --port 8765 --imgsz 320 --conf 0.35 --device 0
-"""
+"""O431 YOLO 检测服务：POST /infer 收 JPEG，返回归一化检测框（fall/pose 双模型）。"""
 
 from __future__ import annotations
 
@@ -101,6 +89,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    # /health 健康检查
     def do_GET(self):
         if self.path == "/health":
             self._json(
@@ -118,6 +107,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._json(404, {"error": "not found"})
 
+    # /infer 推理入口
     def do_POST(self):
         if self.path != "/infer":
             self._json(404, {"error": "not found"})
@@ -147,6 +137,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> int:
+    """解析参数、加载模型并启动 HTTP 服务。"""
     ap = argparse.ArgumentParser(description="O431 YOLO 检测服务")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8765)

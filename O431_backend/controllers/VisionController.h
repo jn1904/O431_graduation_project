@@ -4,7 +4,7 @@
 
 namespace o431 {
 
-/* YOLO 检测开关与状态 */
+// YOLO 检测开关与状态
 class VisionController : public drogon::HttpController<VisionController> {
   public:
     METHOD_LIST_BEGIN
@@ -15,7 +15,6 @@ class VisionController : public drogon::HttpController<VisionController> {
     void status(const drogon::HttpRequestPtr &req,
                 std::function<void(const drogon::HttpResponsePtr &)> &&callback);
 
-    /* body: {"enabled": true|false} */
     void enable(const drogon::HttpRequestPtr &req,
                 std::function<void(const drogon::HttpResponsePtr &)> &&callback);
 };

@@ -9,15 +9,7 @@
 
 namespace o431 {
 
-/**
- * @brief 任务 CRUD 接口。
- *
- *   GET    /api/tasks         列出任务（可选 ?done=true|false）
- *   POST   /api/tasks         新建任务  body: {"title","description"}
- *   GET    /api/tasks/{id}    查询单个
- *   PUT    /api/tasks/{id}    全量更新  body: {"title","description","done"}
- *   DELETE /api/tasks/{id}    删除
- */
+// 任务 CRUD 接口（/api/tasks）
 class TaskController : public drogon::HttpController<TaskController> {
   public:
     METHOD_LIST_BEGIN

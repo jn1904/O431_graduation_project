@@ -6,15 +6,7 @@
 
 namespace o431 {
 
-/**
- * @brief 热成像 / 遥测的 HTTP 接口。
- *
- *   GET /api/thermal/latest    最新热成像帧（统一帧格式的二进制，首次加载用）
- *   GET /api/thermal/status    遥测状态（在线、fps、时间戳、环境数据）
- *   GET /api/telemetry/status  同上（历史路径，保留兼容）
- *
- * 实时流走 WebSocket：/api/telemetry/live（见 ThermalWsController）。
- */
+// 热成像/遥测 HTTP 接口（latest/status，实时流走 /api/telemetry/live 的 WS）
 class ThermalController : public drogon::HttpController<ThermalController> {
   public:
     METHOD_LIST_BEGIN

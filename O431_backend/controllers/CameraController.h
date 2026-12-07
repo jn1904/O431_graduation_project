@@ -7,19 +7,7 @@
 
 namespace o431 {
 
-/**
- * @brief 摄像头 / 录像接口。
- *
- *   POST   /api/camera/frame              ESP32 上传一帧 JPEG（需 X-Auth-Token）
- *   GET    /api/camera/latest             最新一帧 JPEG
- *   GET    /api/camera/status             在线状态 / fps / 录制状态
- *   POST   /api/recordings/start          开始录制  body 可选 {"name":"..."}
- *   POST   /api/recordings/stop           停止录制
- *   GET    /api/recordings                录像列表
- *   GET    /api/recordings/{id}           单个录像信息
- *   GET    /api/recordings/{id}/video     录像文件（.mjpeg，支持 Range）
- *   DELETE /api/recordings/{id}           删除录像
- */
+// 摄像头/录像接口：上传帧、最新帧、状态与录像 CRUD/视频下载
 class CameraController : public drogon::HttpController<CameraController> {
   public:
     METHOD_LIST_BEGIN

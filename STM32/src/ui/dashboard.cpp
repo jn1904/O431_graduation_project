@@ -1,14 +1,5 @@
-/*
- * 环境监测仪表盘实现（横屏 320x240）。
- *
- * 版式与配色直接对应 doc/pic/index.html：
- *   顶栏(24) + 上排(104) = 气温卡 + 湿度/光照竖排 + 下排(80) = 体温卡 + 气体卡，
- *   间距按设计稿的 7px，四周留白 9/10px，总共正好 320x240。
- *   颜色取自设计稿 CSS 变量，但把 --muted/--faint 两档整体提亮（小屏上原来的
- *   灰蓝偏暗，字看不清楚），其余色值不变。
- *
- * SPDX-License-Identifier: Apache-2.0
- */
+// 环境监测仪表盘实现（横屏 320x240，版式配色对应 doc/pic/index.html）
+// SPDX-License-Identifier: Apache-2.0
 
 #include <dashboard.h>
 
@@ -31,11 +22,7 @@ namespace o431::ui {
 namespace {
 
 /* ============================ 主题（浅色 / 深色，可运行时切换） ============================ */
-/*
- * 屏右上角的按钮和板载 KEY1(PA0) 都调 toggleTheme()，在「浅色」和「深色」之间切。
- * 切换方式：换调色板指针 → 清掉页面 → 按新配色重建。颜色只在建对象时取一次，
- * 整页重建比逐个控件改色可靠得多。（页面很小，重建几十毫秒。）
- */
+// 屏右上角按钮和板载 KEY1(PA0) 都调 toggleTheme()：换调色板指针 → 整页重建
 struct Palette {
 	uint32_t screen_top;
 	uint32_t screen_bottom;
@@ -57,11 +44,7 @@ struct Palette {
 	bool dark;
 };
 
-/*
- * 浅色：纯白平铺（无渐变）。16 位色深下渐变每级只差 1~2 个色阶，
- * 会在屏幕上看出横向色带（断层），所以页面底色和卡片都直接用 #FFFFFF，
- * 层次完全靠 1px 描边区分。
- */
+// 浅色：纯白平铺（16 位色深下渐变会出色带，层次靠 1px 描边）
 constexpr Palette kLightPalette = {
 	0xFFFFFF, 0xFFFFFF,                     /* 页面底色：纯白平铺（上=下，无渐变） */
 	0x17232D, 0x2E4152, 0x15212B,           /* 主文字 / 时钟 / 品牌 */
@@ -88,8 +71,13 @@ const Palette *g_pal = &kLightPalette;
 /* 最近一帧数据：重建页面后立刻回填，避免闪一下 "----" */
 EnvData g_last;
 
-/* 主题切换请求标志，由 30ms 定时器应用（事件回调里删对象不安全） */
-bool g_theme_pending;
+/* 体温阈值：默认 36.0–37.2°C，可由 ESP32 下行指令修改（RAM 保存） */
+float g_body_low_c = 36.0f;
+float g_body_high_c = 37.2f;
+
+// 主题切换请求标志，由 30ms 定时器应用；下行线程也会写，故用 volatile
+volatile bool g_theme_pending;
+volatile bool g_theme_target_dark;
 lv_timer_t *g_theme_timer;
 
 /* ============================ 版式（横屏 320x240，对应设计稿 .screen/.topbar/.top/.bottom） ============================ */
@@ -304,7 +292,7 @@ void alignUnit(lv_obj_t *unit, lv_obj_t *value)
 /* ============================ 主题切换 ============================ */
 void applyThemeSwitch()
 {
-	g_pal = g_pal->dark ? &kLightPalette : &kDarkPalette;
+	g_pal = g_theme_target_dark ? &kDarkPalette : &kLightPalette;
 
 	/* 整页重建：清掉旧页面 → 按新配色建一遍 → 回填最近一帧数据 */
 	lv_obj_clean(lv_screen_active());
@@ -590,22 +578,27 @@ void updateBody(float body)
 
 	setTenths(g.body_value, body);
 
-	if (body > 37.2f) {
-		lv_obj_set_style_text_color(g.body_value, lv_color_hex(g_pal->text_primary), 0);
-		lv_obj_set_style_text_color(g.body_unit, lv_color_hex(g_pal->text_primary), 0);
+	char note[64];
+	const int lo10 = static_cast<int>(g_body_low_c * 10.0f + 0.5f);
+	const int hi10 = static_cast<int>(g_body_high_c * 10.0f + 0.5f);
+	const char *prefix = "初筛通过";
+
+	lv_obj_set_style_text_color(g.body_value, lv_color_hex(g_pal->text_primary), 0);
+	lv_obj_set_style_text_color(g.body_unit, lv_color_hex(g_pal->text_primary), 0);
+
+	if (body > g_body_high_c) {
 		setPill(g.body_pill, g.body_pill_text, "偏高", g_pal->amber);
-		lv_label_set_text(g.body_note, "建议复测 · 参考 36.0–37.2°C");
-	} else if (body < 36.0f) {
-		lv_obj_set_style_text_color(g.body_value, lv_color_hex(g_pal->text_primary), 0);
-		lv_obj_set_style_text_color(g.body_unit, lv_color_hex(g_pal->text_primary), 0);
+		prefix = "建议复测";
+	} else if (body < g_body_low_c) {
 		setPill(g.body_pill, g.body_pill_text, "偏低", g_pal->cyan);
-		lv_label_set_text(g.body_note, "注意保暖 · 参考 36.0–37.2°C");
+		prefix = "注意保暖";
 	} else {
-		lv_obj_set_style_text_color(g.body_value, lv_color_hex(g_pal->text_primary), 0);
-		lv_obj_set_style_text_color(g.body_unit, lv_color_hex(g_pal->text_primary), 0);
 		setPill(g.body_pill, g.body_pill_text, "正常", g_pal->mint);
-		lv_label_set_text(g.body_note, "初筛通过 · 参考 36.0–37.2°C");
 	}
+
+	snprintf(note, sizeof(note), "%s · 参考 %d.%d–%d.%d°C", prefix, lo10 / 10,
+		 lo10 % 10, hi10 / 10, hi10 % 10);
+	lv_label_set_text(g.body_note, note);
 }
 
 void updateGas(float ppm)
@@ -712,9 +705,11 @@ void updateDashboard(const EnvData &data)
 {
 	g_last = data;
 
+	const uint32_t clock_s = data.clock_valid ? data.clock_s : data.uptime_s;
+
 	lv_label_set_text_fmt(g.clock, "%u:%02u",
-			      static_cast<unsigned>((data.uptime_s / 3600U) % 24U),
-			      static_cast<unsigned>((data.uptime_s / 60U) % 60U));
+			      static_cast<unsigned>((clock_s / 3600U) % 24U),
+			      static_cast<unsigned>((clock_s / 60U) % 60U));
 
 	updateOnline(data.online);
 	updateTemp(data.temperature_c);
@@ -734,7 +729,27 @@ void updateDashboard(const EnvData &data)
 void toggleTheme()
 {
 	/* 只置标志：调用方可能是按键轮询或 LVGL 事件回调，不能在这里删对象 */
+	g_theme_target_dark = g_theme_pending ? !g_theme_target_dark : !g_pal->dark;
 	g_theme_pending = true;
+}
+
+void setDarkTheme(bool dark)
+{
+	/* 只置标志，不在这里读/改 LVGL 对象；本函数可能从下行 RX 线程调用 */
+	g_theme_target_dark = dark;
+	g_theme_pending = true;
+}
+
+void setBodyThresholds(float low_c, float high_c)
+{
+	if (low_c < 30.0f || high_c > 45.0f || low_c >= high_c) {
+		return;
+	}
+
+	g_body_low_c = low_c;
+	g_body_high_c = high_c;
+
+	// 不在这里碰 LVGL：uiTick 每 500ms 调 updateDashboard()，updateBody() 会用新阈值刷新
 }
 
 } /* namespace o431::ui */

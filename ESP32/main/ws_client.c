@@ -21,7 +21,7 @@
 #include <unistd.h>
 #endif
 
-/* 宿主机编译（ws_client 的单元测试）时没有 esp_log，做成空操作。 */
+// 宿主机编译（单元测试）时没有 esp_log，做成空操作
 #if defined(ESP_PLATFORM)
 static const char *TAG = "o431_ws";
 #define WS_LOGE(fmt, ...) ESP_LOGE(TAG, fmt, ##__VA_ARGS__)
@@ -30,9 +30,9 @@ static const char *TAG = "o431_ws";
 #endif
 
 struct ws_client {
-    int fd;                 /* ws:// 的 socket；wss:// 时由 esp_tls 管理，这里为 -1 */
+    int fd;                 // ws:// 的 socket；wss:// 时由 esp_tls 管理，这里为 -1
     bool connected;
-    unsigned char *txbuf;   /* 整帧发送缓冲（header+mask+masked payload），一次 send */
+    unsigned char *txbuf;   // 整帧发送缓冲（header+mask+masked payload），一次 send
     size_t txcap;
 #if defined(ESP_PLATFORM)
     bool use_tls;
@@ -40,8 +40,7 @@ struct ws_client {
 #endif
 };
 
-/* ---------------- 小工具 ---------------- */
-
+// 随机数（ESP 硬件随机，宿主机用 rand）
 static unsigned int ws_rand32(void)
 {
 #if defined(ESP_PLATFORM)
@@ -51,6 +50,7 @@ static unsigned int ws_rand32(void)
 #endif
 }
 
+// base64 编码
 static int ws_b64(const unsigned char *in, size_t inlen, char *out, size_t outsz)
 {
     static const char tbl[] =
@@ -82,8 +82,6 @@ static int ws_b64(const unsigned char *in, size_t inlen, char *out, size_t outsz
     return (int)o;
 }
 
-/* ---------------- 读 / 写 ---------------- */
-
 static int ws_raw_write(ws_client_t *c, const void *buf, size_t len)
 {
 #if defined(ESP_PLATFORM)
@@ -104,6 +102,7 @@ static int ws_raw_read(ws_client_t *c, void *buf, size_t len)
     return (int)recv(c->fd, buf, len, 0);
 }
 
+// 循环写直到写完或出错
 static int ws_write_all(ws_client_t *c, const void *buf, size_t len)
 {
     const unsigned char *p = (const unsigned char *)buf;
@@ -116,7 +115,7 @@ static int ws_write_all(ws_client_t *c, const void *buf, size_t len)
     return 0;
 }
 
-/** 关掉 Nagle：不做的话小包会等 ACK，叠加延迟 ACK 能拖到几百 ms */
+// 关掉 Nagle，避免小包延迟
 static void ws_disable_nagle(int fd)
 {
     if (fd < 0) return;
@@ -124,6 +123,7 @@ static void ws_disable_nagle(int fd)
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
 }
 
+// 设置收发超时
 static void ws_set_timeout(int fd, int timeout_ms)
 {
     if (fd < 0) return;
@@ -134,8 +134,7 @@ static void ws_set_timeout(int fd, int timeout_ms)
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 }
 
-/* ---------------- 连接 ---------------- */
-
+// TCP 建连（DNS 解析 + connect）
 static int ws_tcp_connect(const char *host, int port, int timeout_ms)
 {
     struct addrinfo hints;
@@ -168,6 +167,7 @@ static int ws_tcp_connect(const char *host, int port, int timeout_ms)
     return fd;
 }
 
+// 建立 WebSocket 连接并完成握手
 ws_client_t *ws_connect(const char *uri, int timeout_ms)
 {
     if (uri == NULL) return NULL;
@@ -209,7 +209,7 @@ ws_client_t *ws_connect(const char *uri, int timeout_ms)
     c->fd = -1;
 
 #if !defined(ESP_PLATFORM)
-    if (use_tls) {   /* 宿主机测试只跑 ws:// */
+    if (use_tls) {
         free(c);
         return NULL;
     }
@@ -227,14 +227,6 @@ ws_client_t *ws_connect(const char *uri, int timeout_ms)
                      ? -1
                      : esp_tls_conn_new_sync(host, (int)strlen(host), port, &cfg, c->tls);
         if (c->tls == NULL || rc != 1) {
-            /*
-             * wss 失败的常见原因，按出现频率排：
-             *   - 设备时间不对（刚上电是 1970）-> 证书校验失败，先确认 NTP 对时成功
-             *   - DNS 解析不出 test.o431.dpdns.org -> 热点没通外网
-             *   - cloudflared 隧道没跑 / 域名没指向隧道 -> TCP 连上了但握手失败
-             *   - 证书链不在 bundle 里（CONFIG_MBEDTLS_CERTIFICATE_BUNDLE 要开）
-             * 具体的库层错误码（mbedtls/证书）由 esp-tls 自己以 E 级日志打出来。
-             */
             int code = 0;
             esp_tls_error_handle_t eh = NULL;
             if (c->tls != NULL &&
@@ -263,7 +255,6 @@ ws_client_t *ws_connect(const char *uri, int timeout_ms)
         c->fd = fd;
     }
 
-    /* ---- 握手 ---- */
     unsigned char key[16];
     for (int i = 0; i < 16; ++i) {
         key[i] = (unsigned char)(ws_rand32() & 0xff);
@@ -274,10 +265,6 @@ ws_client_t *ws_connect(const char *uri, int timeout_ms)
         return NULL;
     }
 
-    /*
-     * Host 头：默认端口不带 :port。带 ":443" 虽然合法，但某些 CDN/反代对这个更敏感，
-     * 而且 SNI 用的本来就是不含端口的 host（见上面 esp_tls_conn_new_sync）。
-     */
     char hosthdr[136];
     const int default_port = use_tls ? 443 : 80;
     if (port == default_port) {
@@ -301,11 +288,6 @@ ws_client_t *ws_connect(const char *uri, int timeout_ms)
         return NULL;
     }
 
-    /*
-     * 一直读到 \r\n\r\n 为止。Cloudflare 的 101 响应会带上 CF-RAY 之类的额外头，
-     * 缓冲给小了循环会提前退出，残留的响应字节随后会被当成 WebSocket 帧数据解析。
-     * 所以这里留 1KB，而且一旦填满还没见到结束符就直接判失败。
-     */
     char resp[1024];
     size_t total = 0;
     bool hdr_done = false;
@@ -332,8 +314,7 @@ ws_client_t *ws_connect(const char *uri, int timeout_ms)
     return c;
 }
 
-/* ---------------- 发送二进制帧（整帧一次 send） ---------------- */
-
+// 发送二进制帧（整帧一次 send）
 int ws_send_bin(ws_client_t *c, const void *data, size_t len)
 {
     if (c == NULL || !c->connected || data == NULL) {
@@ -342,7 +323,7 @@ int ws_send_bin(ws_client_t *c, const void *data, size_t len)
 
     unsigned char header[14];
     size_t hlen = 0;
-    header[0] = 0x82; /* FIN + binary */
+    header[0] = 0x82;
     if (len < 126) {
         header[1] = 0x80 | (unsigned char)len;
         hlen = 2;
@@ -364,7 +345,6 @@ int ws_send_bin(ws_client_t *c, const void *data, size_t len)
         mask[i] = (unsigned char)(ws_rand32() & 0xff);
     }
 
-    /* header + mask + masked payload 拼到一块，一次写出，避免 Nagle/延迟 ACK */
     const size_t total = hlen + 4 + len;
     if (total > c->txcap) {
         unsigned char *nb = (unsigned char *)realloc(c->txbuf, total);
@@ -395,6 +375,7 @@ bool ws_is_connected(ws_client_t *c)
     return c != NULL && c->connected;
 }
 
+// 关闭连接并释放资源
 void ws_close(ws_client_t *c)
 {
     if (c == NULL) return;

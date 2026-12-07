@@ -3,6 +3,9 @@
 #include <drogon/drogon.h>
 
 #include <exception>
+#include <map>
+#include <memory>
+#include <mutex>
 #include <utility>
 #include <vector>
 
@@ -10,20 +13,56 @@ namespace o431 {
 
 LiveHub &LiveHub::camera()
 {
-    static LiveHub hub;
-    return hub;
+    return camera("default");
+}
+
+LiveHub &LiveHub::camera(const std::string &device)
+{
+    static std::mutex mutex;
+    static std::map<std::string, std::unique_ptr<LiveHub>> hubs;
+    std::lock_guard<std::mutex> lock(mutex);
+
+    auto it = hubs.find(device);
+    if (it == hubs.end()) {
+        it = hubs.emplace(device, std::unique_ptr<LiveHub>(new LiveHub())).first;
+    }
+    return *it->second;
 }
 
 LiveHub &LiveHub::telemetry()
 {
-    static LiveHub hub;
-    return hub;
+    return telemetry("default");
+}
+
+LiveHub &LiveHub::telemetry(const std::string &device)
+{
+    static std::mutex mutex;
+    static std::map<std::string, std::unique_ptr<LiveHub>> hubs;
+    std::lock_guard<std::mutex> lock(mutex);
+
+    auto it = hubs.find(device);
+    if (it == hubs.end()) {
+        it = hubs.emplace(device, std::unique_ptr<LiveHub>(new LiveHub())).first;
+    }
+    return *it->second;
 }
 
 LiveHub &LiveHub::vision()
 {
-    static LiveHub hub;
-    return hub;
+    return vision("default");
+}
+
+LiveHub &LiveHub::vision(const std::string &device)
+{
+    static std::mutex mutex;
+    static std::map<std::string, std::unique_ptr<LiveHub>> hubs;
+    std::lock_guard<std::mutex> lock(mutex);
+
+    auto it = hubs.find(device);
+    if (it == hubs.end()) {
+        it = hubs.emplace(device, std::unique_ptr<LiveHub>(new LiveHub())).first;
+    }
+    return *it->second;
 }
 
 void LiveHub::add(const drogon::WebSocketConnectionPtr &conn)

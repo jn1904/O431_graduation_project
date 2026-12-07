@@ -1,8 +1,5 @@
-/*
- * Melexis MLX90642 驱动实现。协议与换算见 mlx90642.h 的文件头注释。
- *
- * SPDX-License-Identifier: Apache-2.0
- */
+// Melexis MLX90642 驱动实现（协议与换算见 mlx90642.h）
+// SPDX-License-Identifier: Apache-2.0
 
 #include <mlx90642.h>
 
@@ -19,10 +16,10 @@ namespace o431::mlx90642 {
 
 namespace {
 
-/* devicetree 上的节点：总线取父节点，地址取 reg（默认 0x66） */
+// devicetree 上的节点：总线取父节点，地址取 reg（默认 0x66）
 const struct device *const kBus = DEVICE_DT_GET(DT_BUS(DT_NODELABEL(mlx90642)));
 
-/* 两个字节拼一个 16 位值，高字节在前 */
+// 两个字节拼一个 16 位值，高字节在前
 uint16_t be16(const uint8_t *p)
 {
 	return static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8) | p[1]);
@@ -44,15 +41,11 @@ uint8_t refreshRateToHz(RefreshRate rate)
 	return 0;
 }
 
-} /* namespace */
+} // namespace
 
-/* ------------------------------------------------------------------ */
-/* 底层访问                                                            */
-/* ------------------------------------------------------------------ */
-
+// 底层访问：内存按 16 位字寻址，先写 2 字节地址再重复起始 + 块读
 int Driver::readBlock(uint16_t address, void *buf, size_t bytes) const
 {
-	/* 内存按 16 位字寻址：先写 2 字节地址，再重复起始 + 块读 */
 	const uint8_t addr[2] = {static_cast<uint8_t>(address >> 8),
 				 static_cast<uint8_t>(address & 0xFF)};
 
@@ -83,9 +76,9 @@ int Driver::readReg16(uint16_t address, uint16_t *value) const
 	return 0;
 }
 
+// 写配置：[0x3A2E][配置地址][值]
 int Driver::writeConfig(uint16_t config_address, uint16_t value) const
 {
-	/* [0x3A 0x2E][配置地址][值] */
 	const uint8_t buf[6] = {static_cast<uint8_t>(kOpcodeConfig >> 8),
 				static_cast<uint8_t>(kOpcodeConfig & 0xFF),
 				static_cast<uint8_t>(config_address >> 8),
@@ -96,10 +89,9 @@ int Driver::writeConfig(uint16_t config_address, uint16_t value) const
 	return i2c_write(i2c_, buf, sizeof(buf), address_);
 }
 
-/* ------------------------------------------------------------------ */
-/* 帧统计                                                              */
-/* ------------------------------------------------------------------ */
+// 帧统计
 
+// 整帧转成 0.01°C 定点数组
 void Frame::copyHundredths(int16_t *out) const
 {
 	for (size_t i = 0; i < kPixelCount; ++i) {
@@ -107,6 +99,7 @@ void Frame::copyHundredths(int16_t *out) const
 	}
 }
 
+// 统计一帧（跳过哨兵与离谱值）
 Frame::Stats Frame::stats() const
 {
 	Stats s{0.0f, 0.0f, 0.0f, 0};
@@ -122,7 +115,7 @@ Frame::Stats Frame::stats() const
 
 		const float t = temperature(i);
 
-		/* 再挡一层离谱值：传感器量程 -40..260 °C */
+		// 再挡一层离谱值：传感器量程 -40..260 °C
 		if (t < -100.0f || t > 300.0f) {
 			continue;
 		}
@@ -146,10 +139,9 @@ Frame::Stats Frame::stats() const
 	return s;
 }
 
-/* ------------------------------------------------------------------ */
-/* 初始化                                                              */
-/* ------------------------------------------------------------------ */
+// 初始化
 
+// 实测标定 READY 位：读 flags → 读 0x342C 一字（清 READY）→ 再读 flags，哪一位 1→0 即 READY
 void Driver::calibrateReadyBit()
 {
 	uint8_t probe[2];
@@ -162,7 +154,6 @@ void Driver::calibrateReadyBit()
 			break;
 		}
 
-		/* 从数组首地址读一个字会清掉 READY（数据手册 §4.3） */
 		if (readBlock(kRamObjectTemp, probe, sizeof(probe)) != 0) {
 			break;
 		}
@@ -173,7 +164,7 @@ void Driver::calibrateReadyBit()
 
 		const uint16_t cleared = static_cast<uint16_t>(before & ~after);
 
-		/* 只清掉一位才算标定成功 */
+		// 只清掉一位才算标定成功
 		if (cleared != 0U && (cleared & (cleared - 1U)) == 0U) {
 			for (uint8_t bit = 0; bit < 16; ++bit) {
 				if ((cleared & BIT(bit)) != 0U) {
@@ -187,7 +178,7 @@ void Driver::calibrateReadyBit()
 			return;
 		}
 
-		/* 可能刚好在转换中（READY 还没置起），等下一帧再试 */
+		// 可能刚好在转换中（READY 还没置起），等下一帧再试
 		k_msleep(60);
 	}
 
@@ -206,7 +197,7 @@ int Driver::init()
 	FwVersion fw{};
 	int ret = readFwVersion(&fw);
 
-	/* 默认地址不通就试另一个（EEPROM SA 被写成 0x00 时器件走 0x33） */
+	// 默认地址不通就试另一个（EEPROM SA 被写成 0x00 时器件走 0x33）
 	if (ret != 0 && address_ == kDefaultAddress) {
 		address_ = kAlternateAddress;
 		ret = readFwVersion(&fw);
@@ -277,9 +268,7 @@ int Driver::setRefreshRate(RefreshRate rate) const
 	return writeConfig(kEepromRefreshRate, static_cast<uint16_t>(rate));
 }
 
-/* ------------------------------------------------------------------ */
-/* 状态                                                                */
-/* ------------------------------------------------------------------ */
+// 状态
 
 int Driver::readFlags(uint16_t *flags) const
 {
@@ -300,6 +289,7 @@ int Driver::readProgress(uint8_t *percent) const
 	return 0;
 }
 
+// 等一帧新数据（有 READY 位用它，否则等进度条到 100%）
 int Driver::waitForFrame(k_timeout_t timeout) const
 {
 	const k_timepoint_t end = sys_timepoint_calc(timeout);
@@ -325,9 +315,7 @@ int Driver::waitForFrame(k_timeout_t timeout) const
 	return -EAGAIN;
 }
 
-/* ------------------------------------------------------------------ */
-/* 数据                                                                */
-/* ------------------------------------------------------------------ */
+// 数据
 
 int Driver::readSensorTemp(float *celsius) const
 {
@@ -368,9 +356,9 @@ int Driver::readPixelTemp(uint8_t row, uint8_t col, float *celsius) const
 	return 0;
 }
 
+// 从数组首地址整块读 768 字（1536 字节），同时清 READY
 int Driver::readFrame(Frame *frame) const
 {
-	/* 从数组首地址整块读：768 字 = 1536 字节，同时清 READY */
 	return readBlock(kRamObjectTemp, frame->raw, sizeof(frame->raw));
 }
 
@@ -390,9 +378,7 @@ int Driver::readRawFrame(uint16_t *raw) const
 	return 0;
 }
 
-/* ------------------------------------------------------------------ */
-/* 控制                                                                */
-/* ------------------------------------------------------------------ */
+// 控制
 
 int Driver::forceStart() const
 {
@@ -421,9 +407,9 @@ int Driver::setEmissivity(uint16_t raw) const
 	return writeConfig(kEepromEmissivity, raw);
 }
 
+// 背景温度单位 0.01°C 二补码；0x8000 表示取消该补偿
 int Driver::setBackgroundTemperature(float celsius) const
 {
-	/* 单位 0.01 °C 的二补码；0x8000 表示取消该补偿 */
 	const int32_t scaled = static_cast<int32_t>(celsius * 100.0f);
 
 	if (scaled < -32768 || scaled > 32767) {
@@ -440,4 +426,4 @@ Driver &defaultSensor()
 	return sensor;
 }
 
-} /* namespace o431::mlx90642 */
+} // namespace o431::mlx90642

@@ -3,6 +3,7 @@ import { onMounted, ref } from 'vue'
 
 import MjpegPlayer from './MjpegPlayer.vue'
 import { cameraApi } from '../api'
+import { store } from '../store'
 import type { CameraStatus, LogEvent, Recording } from '../types'
 
 const props = defineProps<{ status: CameraStatus }>()
@@ -21,6 +22,7 @@ function describe(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
 
+// 拉取录像列表
 async function loadRecordings() {
   try {
     recordings.value = await cameraApi.listRecordings()
@@ -29,11 +31,12 @@ async function loadRecordings() {
   }
 }
 
+// 开始录制
 async function startRecording() {
   busy.value = true
   error.value = ''
   try {
-    await cameraApi.startRecording(recordingName.value)
+    await cameraApi.startRecording(recordingName.value, store.selectedDevice)
     emit('log', 'info', `开始录制${recordingName.value ? `：${recordingName.value}` : ''}`)
     recordingName.value = ''
   } catch (e) {
@@ -43,11 +46,12 @@ async function startRecording() {
   }
 }
 
+// 停止录制并选中结果
 async function stopRecording() {
   busy.value = true
   error.value = ''
   try {
-    selected.value = await cameraApi.stopRecording()
+    selected.value = await cameraApi.stopRecording(store.selectedDevice)
     emit('log', 'info', `录制结束：${selected.value.name}（${selected.value.frameCount} 帧）`)
     await loadRecordings()
   } catch (e) {
@@ -57,6 +61,7 @@ async function stopRecording() {
   }
 }
 
+// 删除录像
 async function removeRecording(rec: Recording) {
   if (!window.confirm(`删除录像「${rec.name}」？`)) return
   try {
@@ -86,6 +91,7 @@ onMounted(loadRecordings)
   <section class="panel recordings">
     <header class="panel-head">
       <span>录像与回放</span>
+      <span v-if="store.selectedDevice" class="device-tag">{{ store.selectedDevice }}</span>
       <span v-if="recording()" class="rec">● 录制中</span>
     </header>
 
@@ -162,6 +168,14 @@ onMounted(loadRecordings)
   color: #e05353;
   font-weight: 600;
   font-size: 0.8rem;
+}
+
+.device-tag {
+  margin-left: auto;
+  margin-right: 0.5rem;
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-size: 0.72rem;
+  opacity: 0.5;
 }
 
 .error {
